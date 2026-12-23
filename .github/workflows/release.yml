@@ -55,6 +55,8 @@ jobs:
           tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
           rm -rf "${tmp}"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Fetch Blood dependencies
+        run: blood pkg fetch
       - name: Verify and build static binary
         run: ./scripts/verify.sh
       - name: Upload static binary artifact
