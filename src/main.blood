@@ -1,10 +1,10 @@
-/// bliggity — fast terminal UI for Git written in Blood, powered by maria-rcks/bit and maria-rcks/bh.
+/// bliggity, a terminal UI for Git written in Blood using maria-rcks/bit and maria-rcks/bh.
 namespace bliggity
 
 pub const VERSION: str = "0.1.0"
 
 const HELP_TEXT: str = """
-bliggity — a fast terminal UI for Git in Blood
+bliggity, a terminal UI for Git in Blood
 
 Usage:
   bliggity              Launch the TUI in the current git repository

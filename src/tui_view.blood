@@ -272,7 +272,7 @@ priv fn draw_main_panel(app: App, mut v: tui.View<AppMsg>, body_h: u16, full: bo
     } else if app.side_by_side {
         "Side-by-Side Diff  |:close  j/k:scroll"
     } else if app.focus is .Status {
-        "bliggity — Ziggity in Blood (powered by maria-rcks/bit + bh)"
+        "bliggity (Ziggity in Blood, with maria-rcks/bit and bh)"
     } else {
         "Diff (+${app.current_diff.added_count} -${app.current_diff.removed_count})  |:split  z:zoom"
     }

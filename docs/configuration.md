@@ -1,17 +1,17 @@
 # Configuration
 
-`bliggity` loads defaults, then applies (each overriding the previous):
+`bliggity` loads defaults, then applies these files in order, each overriding the previous:
 
-1. the file at `BLIGGITY_CONFIG` (or `ZIGGITY_CONFIG` if unset)
+1. the file at `BLIGGITY_CONFIG` (or `ZIGGITY_CONFIG` when `BLIGGITY_CONFIG` is unset)
 2. `<git_dir>/ziggity.ini`
 3. `<git_dir>/bliggity.ini`
 
-Full-line and unquoted inline comments starting with `#` or `;` are stripped. Like upstream `ziggity`, a `.ziggity.ini` file inside the working tree is **never read** (it shows a startup warning so you can move it into `.git/`).
+Full-line and unquoted inline comments starting with `#` or `;` are stripped. Like upstream `ziggity`, `bliggity` never reads `.ziggity.ini` from a working tree. It warns at startup if one exists so you can move it into `.git/`.
 
 ## Example `.git/bliggity.ini`
 
 ```ini
-# Sorting & graph display
+# Sorting and graph display
 file_sort = name            # name | status
 branch_sort = date          # date | alphabetical
 log_order = date            # date | topo | author_date
@@ -26,7 +26,7 @@ commit_body_guide = 72
 soft_wrap = false
 show_file_tree = false
 
-# 256-color palette indices (0-255)
+# 256-color palette indices (0 to 255)
 color.selected_bg = 24
 color.inactive_selected_bg = 8
 color.selected_fg = 15
@@ -50,6 +50,6 @@ color.footer = 12
 color.footer_key = 14
 ```
 
-## Parsed but not yet executed or applied
+## Parsed but not yet applied or executed
 
-For forward compatibility with upstream `ziggity` configs, `src/config.blood` also parses `commit_graph_scope`, `staging_split`, `editor_command`, `ai.command`, `ai.commit.auto_title`, `ai.commit.auto_description`, `ai.commit.style_defaults`, and `command.<key>`, though `bliggity 0.1.0` does not apply or execute them yet.
+For compatibility with upstream `ziggity` configs, `src/config.blood` parses `commit_graph_scope`, `staging_split`, `editor_command`, `ai.command`, `ai.commit.auto_title`, `ai.commit.auto_description`, `ai.commit.style_defaults`, and `command.<key>`. `bliggity 0.1.0` does not apply or execute them yet.

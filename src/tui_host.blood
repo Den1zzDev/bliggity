@@ -10,7 +10,7 @@ pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCt
         kitty: true,
         probes: false,
         tick_ms: 0,
-        title: "bliggity — ${app.summary.name}",
+        title: "bliggity: ${app.summary.name}",
     }
     let h = tui.open_host(cfg)
     if !h.is_tty() {
