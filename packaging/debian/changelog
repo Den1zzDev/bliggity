@@ -1,0 +1,5 @@
+bliggity (0.1.0-1) unstable; urgency=medium
+
+  * Initial Linux packaging for Debian/Ubuntu (static musl amd64 binary).
+
+ -- Den1zz <deniz@den1zz.dev>  Wed, 23 Dec 2026 22:17:00 +0300

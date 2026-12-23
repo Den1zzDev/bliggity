@@ -24,6 +24,9 @@
 - `src/tui_host.blood` runs the custom `pkg/tui` host loop with zero idle ticks unless the Status donut is visible, and emits OSC 52 sequences.
 - `src/bliggity_tests.blood` contains unit, real-repository `TempDir`, pull request JSON, and headless `pkg/tui` tests.
 - `build.sh` builds the static musl LTO stripped binary at `dist/bliggity`.
+- `packaging/` holds `man/bliggity.1`, `arch/PKGBUILD`, `debian/{control,copyright,changelog}`, and `rpm/bliggity.spec`.
+- `scripts/install.sh` installs the binary, man page, docs, and licenses under `PREFIX` (default `~/.local`).
+- `scripts/build-packages.sh` and `scripts/build-packages.py` build `.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`.
 - `scripts/verify.sh` runs the 7-step verification gate.
 - `docs/` holds `ARCHITECTURE.md`, `comparison.md`, `features.md`, `keybindings.md`, `configuration.md`, `bench/README.md`, and `bench/results.json`.
 

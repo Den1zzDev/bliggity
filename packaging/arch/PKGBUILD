@@ -1,0 +1,41 @@
+# Maintainer: Den1zz <deniz@den1zz.dev>
+pkgname=bliggity
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Terminal UI for Git written in Blood, powered in-process by maria-rcks/bit and maria-rcks/bh"
+arch=('x86_64')
+url="https://github.com/Den1zzDev/bliggity"
+license=('GPL-2.0-only' 'MIT' 'LGPL-2.1-or-later' 'Unicode-3.0')
+depends=('git')
+options=('!strip' '!debug')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+# To build from source with PKGBUILD, install Blood 0.0.20, clang, lld, and musl or zig.
+# scripts/build-packages.sh passes a prebuilt static dist/bliggity binary into a staging PKGBUILD.
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  ./build.sh
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -Dm755 dist/bliggity "${pkgdir}/usr/bin/bliggity"
+  if [[ -f packaging/man/bliggity.1 ]]; then
+    install -Dm644 packaging/man/bliggity.1 "${pkgdir}/usr/share/man/man1/bliggity.1"
+  fi
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 CHANGELOG.md "${pkgdir}/usr/share/doc/${pkgname}/CHANGELOG.md"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+  install -Dm644 ORIGINS.md "${pkgdir}/usr/share/licenses/${pkgname}/ORIGINS.md"
+  install -Dm644 THIRD_PARTY_LICENSES.md "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_LICENSES.md"
+  install -Dm644 vendor/bit/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/LICENSE"
+  install -Dm644 vendor/bit/THIRD-PARTY.md "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/THIRD-PARTY.md"
+  install -Dm644 vendor/bit/licenses/blood-MIT.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/blood-MIT.txt"
+  install -Dm644 vendor/bit/licenses/lgpl-2.1.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/lgpl-2.1.txt"
+  install -Dm644 vendor/bit/licenses/musl-MIT.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/musl-MIT.txt"
+  install -Dm644 vendor/bit/licenses/unicode.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/unicode.txt"
+  install -Dm644 vendor/bh/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bh/LICENSE"
+  install -Dm644 vendor/ziggity/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/vendor/ziggity/LICENSE"
+}

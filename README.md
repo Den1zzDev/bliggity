@@ -44,7 +44,37 @@ Lower is better on every row.
 - Binary extension filtering, `stat`-based `512 KiB` caps on disk previews, and immediate `lib.Store` closing keep settled RSS at `3.14 MiB` on the benchmarked `ziggity` checkout.
 - During the 10-second idle window, upstream `ziggity` runs a background `git fetch --all` about 3 seconds after startup and polls refs every 2 seconds. That background work accounts for part of its idle subprocess and child CPU totals. See [docs/comparison.md](docs/comparison.md) for details.
 
-## Quick start
+## Install
+
+Linux `x86_64` packages are built for Arch, Debian/Ubuntu, and RPM distributions. Windows and macOS packages are not available yet.
+
+### Arch Linux (`.pkg.tar.zst`)
+
+```sh
+sudo pacman -U bliggity-0.1.0-1-x86_64.pkg.tar.zst
+```
+
+### Debian and Ubuntu (`.deb`)
+
+```sh
+sudo apt install ./bliggity_0.1.0-1_amd64.deb
+```
+
+### Fedora, RHEL, and openSUSE (`.rpm`)
+
+```sh
+sudo dnf install ./bliggity-0.1.0-1.x86_64.rpm
+```
+
+### Portable tarball or local install
+
+```sh
+./scripts/install.sh
+```
+
+`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.1.0` to download and SHA-256-verify the release tarball.
+
+### Build from source and package
 
 Install these tools first:
 
@@ -53,14 +83,17 @@ Install these tools first:
 - `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled `x86_64-linux-musl` libc)
 - `git` on `PATH` (for mutating commands, network commands, `ctrl+l` graph, `W` diff, and tests)
 
-Build, verify, and run inside any Git repository:
+Build, verify, package, and run inside any Git repository:
 
 ```sh
 git clone https://github.com/Den1zzDev/bliggity.git
 cd bliggity
 ./scripts/verify.sh
+./scripts/build-packages.sh
 ./dist/bliggity
 ```
+
+`scripts/build-packages.sh` writes `bliggity-0.1.0-linux-x86_64.tar.gz`, `bliggity_0.1.0-1_amd64.deb`, `bliggity-0.1.0-1.x86_64.rpm`, `bliggity-0.1.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. It uses `dpkg-deb`, `rpmbuild`, and `makepkg` when present, and falls back to pure-Python `.deb` and RPM v4 writers when `dpkg-deb` or `rpmbuild` are absent. Release assets on GitHub are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
 
 Press `?` inside the app for the searchable keybindings overlay. Press `@` for the command log, which starts at `0 git subprocesses spawned!`. Press `q` to quit.
 

@@ -1,0 +1,185 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (for example v0.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-binary:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine release version and tag
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.tag }}" ]; then
+            tag="${{ inputs.tag }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          else
+            ver=$(sed -n 's/^pub const VERSION: str = "\([^"]*\)"/\1/p' src/main.blood)
+            tag="v${ver}"
+          fi
+          ver="${tag#v}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld musl-tools git python3 curl
+      - name: Install pinned Blood 0.0.20 (SHA-256 verified)
+        run: |
+          set -euo pipefail
+          ver=0.0.20
+          archive="blood-${ver}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          tmp=$(mktemp -d)
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "${tmp}" && grep "  ${archive}$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          rm -rf "${tmp}"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Verify and build static binary
+        run: ./scripts/verify.sh
+      - name: Upload static binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bliggity-static-bin
+          path: dist/bliggity
+          retention-days: 7
+
+  package-deb-tar:
+    needs: build-binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bliggity-static-bin
+          path: dist
+      - name: Build .tar.gz and native .deb
+        run: |
+          chmod +x dist/bliggity
+          python3 scripts/build-packages.py \
+            --bin dist/bliggity \
+            --out-dir dist/pkg-deb-tar \
+            --version "${{ needs.build-binary.outputs.version }}" \
+            --release 1 \
+            --targets tar,deb
+      - name: Verify .deb with dpkg-deb
+        run: |
+          dpkg-deb --info dist/pkg-deb-tar/*.deb
+          dpkg-deb --contents dist/pkg-deb-tar/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-deb-tar
+          path: dist/pkg-deb-tar/*
+          retention-days: 7
+
+  package-rpm:
+    needs: build-binary
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install rpmbuild and python3
+        run: dnf install -y rpm-build python3 git tar gzip findutils
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bliggity-static-bin
+          path: dist
+      - name: Build native .rpm
+        run: |
+          chmod +x dist/bliggity
+          python3 scripts/build-packages.py \
+            --bin dist/bliggity \
+            --out-dir dist/pkg-rpm \
+            --version "${{ needs.build-binary.outputs.version }}" \
+            --release 1 \
+            --targets rpm
+      - name: Verify .rpm with rpm
+        run: |
+          rpm -qip dist/pkg-rpm/*.rpm
+          rpm -qlp dist/pkg-rpm/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-rpm
+          path: dist/pkg-rpm/*
+          retention-days: 7
+
+  package-arch:
+    needs: build-binary
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install packaging dependencies
+        run: pacman -Syu --noconfirm base-devel python git
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bliggity-static-bin
+          path: dist
+      - name: Build native Arch package (.pkg.tar.zst)
+        run: |
+          set -euo pipefail
+          chmod +x dist/bliggity
+          useradd -m builder
+          mkdir -p dist/pkg-arch
+          chown -R builder:builder "$PWD"
+          su -s /bin/bash builder -c "cd '$PWD' && python3 scripts/build-packages.py --bin dist/bliggity --out-dir dist/pkg-arch --version '${{ needs.build-binary.outputs.version }}' --release 1 --targets arch"
+      - name: Verify Arch package with pacman
+        run: |
+          pacman -Qpi dist/pkg-arch/*.pkg.tar.zst
+          pacman -Qpl dist/pkg-arch/*.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-arch
+          path: dist/pkg-arch/*
+          retention-days: 7
+
+  publish-release:
+    needs: [build-binary, package-deb-tar, package-rpm, package-arch]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: release-assets
+          merge-multiple: true
+      - name: Recompute SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          sha256sum bliggity-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ needs.build-binary.outputs.tag }}"
+          if gh release view "$tag" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "$tag" release-assets/* --clobber -R "${GITHUB_REPOSITORY}"
+          else
+            gh release create "$tag" release-assets/* \
+              --title "bliggity ${tag}" \
+              --notes "Linux x86_64 release packages for bliggity ${tag}: Arch (.pkg.tar.zst), Debian/Ubuntu (.deb), RPM (.rpm), and static musl tarball (.tar.gz)." \
+              -R "${GITHUB_REPOSITORY}"
+          fi

@@ -6,6 +6,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- Linux `x86_64` packaging for Arch (`packaging/arch/PKGBUILD`), Debian/Ubuntu (`packaging/debian/`), and RPM (`packaging/rpm/bliggity.spec`), plus `packaging/man/bliggity.1`.
+- Local install script (`scripts/install.sh`) and package builder (`scripts/build-packages.sh`, `scripts/build-packages.py`).
+- GitHub Actions release workflow (`.github/workflows/release.yml`) that builds native `.deb`, `.rpm`, `.pkg.tar.zst`, and `.tar.gz` artifacts on Ubuntu, Fedora, and Arch containers.
+
 ## [0.1.0] - 2026-12-23
 
 Initial unofficial fork and Blood rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity). It uses [maria-rcks/bit](https://github.com/maria-rcks/bit) and [maria-rcks/bh](https://github.com/maria-rcks/bh) in-process.

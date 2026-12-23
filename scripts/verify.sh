@@ -15,7 +15,11 @@ for f in \
   vendor/bh/LICENSE vendor/bh/json.blood \
   vendor/ziggity/LICENSE \
   docs/ARCHITECTURE.md docs/comparison.md docs/features.md docs/keybindings.md docs/configuration.md \
-  docs/bench/README.md docs/bench/results.json; do
+  docs/bench/README.md docs/bench/results.json \
+  packaging/man/bliggity.1 packaging/arch/PKGBUILD \
+  packaging/debian/control packaging/debian/copyright packaging/debian/changelog \
+  packaging/rpm/bliggity.spec \
+  scripts/install.sh scripts/build-packages.sh scripts/build-packages.py; do
   if [ ! -s "$f" ]; then
     echo "missing or empty required file: $f" >&2
     exit 1

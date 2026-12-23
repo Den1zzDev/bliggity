@@ -1,0 +1,104 @@
+.TH BLIGGITY 1 "2026-12-23" "bliggity 0.1.0" "User Commands"
+.SH NAME
+bliggity \- terminal UI for Git written in Blood
+.SH SYNOPSIS
+.B bliggity
+.br
+.B bliggity
+[\fB\-h\fR|\fB\-\-help\fR]
+.br
+.B bliggity
+[\fB\-v\fR|\fB\-V\fR|\fB\-\-version\fR]
+.SH DESCRIPTION
+.B bliggity
+is a terminal UI for Git written in Blood using
+.I maria\-rcks/bit
+for in\-process repository reads and
+.I maria\-rcks/bh
+for GitHub pull request JSON parsing.
+It performs repository discovery, status, branch, tag, commit, stash, and diff
+reads in\-process without spawning
+.BR git (1)
+subprocesses on load or while idle.
+Mutating commands, network operations, the full\-screen commit graph viewer
+(\fBctrl+l\fR), and marked branch comparisons (\fBW\fR) call
+.BR git (1).
+.PP
+Run
+.B bliggity
+inside any Git working tree.
+Press
+.B ?
+inside the app to open the searchable keybindings overlay, or
+.B @
+to inspect the command log.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show usage information and exit with status 0.
+.TP
+.BR \-v ", " \-V ", " \-\-version
+Show the version string and exit with status 0.
+.SH KEYBINDINGS
+.TP
+.BR 1 \-\- 5
+Focus Status, Files, Branches, Commits, or Stash.
+.TP
+.BR j / k ", " arrows
+Move selection or scroll.
+.TP
+.BR h / l ", " tab
+Cycle side panels or toggle focus between the side panel and Diff.
+.TP
+.BR space
+Stage or unstage a file, checkout a branch, or apply a stash.
+.TP
+.BR enter
+Open line and hunk staging view (Files) or preview a diff (Branches, Commits).
+.TP
+.BR a ", " c ", " A ", " d
+Stage all, commit, amend, or discard (with confirmation).
+.TP
+.BR z ", " | ", " ctrl+w
+Maximize Diff, toggle side\-by\-side view, or toggle soft wrap.
+.TP
+.BR f ", " p ", " P
+Fetch, pull, or push (offers \fB\-\-force\-with\-lease\fR on rejection).
+.TP
+.BR / ", " `
+Filter files or toggle flat and tree display.
+.TP
+.BR ctrl+l ", " ctrl+r ", " ctrl+z
+Open commit graph viewer, switch recent repositories, or undo last HEAD move.
+.TP
+.BR y ", " @ ", " ? ", " R ", " q
+Yank via OSC 52, open command log, open help, refresh, or quit.
+.SH CONFIGURATION
+.B bliggity
+reads INI configuration from
+.BR BLIGGITY_CONFIG ,
+.BR ZIGGITY_CONFIG ,
+and
+.IR <git_dir>/{ziggity,bliggity}.ini .
+Working\-tree
+.I .ziggity.ini
+files are never loaded automatically.
+.SH EXIT STATUS
+.TP
+.B 0
+Normal exit, or \fB\-\-help\fR / \fB\-\-version\fR succeeded.
+.TP
+.B 1
+Not inside a Git repository, or runtime I/O error.
+.TP
+.B 2
+Unknown command\-line option.
+.SH SEE ALSO
+.BR git (1)
+.PP
+Project homepage: https://github.com/Den1zzDev/bliggity
+.SH LICENSE
+GPL\-2.0\-only (vendoring
+.I maria\-rcks/bit
+under GPL\-2.0\-only, with upstream components under MIT, LGPL\-2.1\-or\-later,
+and Unicode licenses).

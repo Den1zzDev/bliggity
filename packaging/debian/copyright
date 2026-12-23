@@ -1,0 +1,27 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: bliggity
+Upstream-Contact: Den1zz <deniz@den1zz.dev>
+Source: https://github.com/Den1zzDev/bliggity
+
+Files: *
+Copyright: 2026 Den1zz
+License: GPL-2.0-only
+ Full license text is installed at /usr/share/doc/bliggity/licenses/LICENSE.
+
+Files: vendor/bit/*
+Copyright: maria-rcks and upstream Git/musl/Blood contributors
+License: GPL-2.0-only and LGPL-2.1-or-later and MIT and Unicode-3.0
+ Full license texts are installed under
+ /usr/share/doc/bliggity/licenses/vendor/bit/.
+
+Files: vendor/bh/*
+Copyright: maria-rcks
+License: MIT
+ Full license text is installed at
+ /usr/share/doc/bliggity/licenses/vendor/bh/LICENSE.
+
+Files: vendor/ziggity/*
+Copyright: Simone Arpe
+License: MIT
+ Full license text is installed at
+ /usr/share/doc/bliggity/licenses/vendor/ziggity/LICENSE.
