@@ -3,7 +3,7 @@
 /// event handlers full Blood `needs` effect access for in-process `maria-rcks/bit` calls.
 namespace bliggity
 
-pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let cfg = tui.RunConfig {
         alt_screen: true,
         mouse: true,
@@ -58,10 +58,14 @@ pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCt
             status = 1
             break
         }
+        if (ready & (terminal.WAIT_RESIZE | terminal.WAIT_RESUMED)) != 0 || rt.is_dirty() {
+            dirty = true
+        }
         let now2 = h.now()
         events.clear()
         rt.step_bytes(b"", now2, mut events)
         h.sync_input_deadline(rt.keys.deadline)
+        if rt.is_dirty() { dirty = true }
         let got_input = events.len() > 0
         for ev in events {
             match ev {

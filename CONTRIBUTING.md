@@ -30,7 +30,7 @@ Do not modify vendored files under `vendor/bit/` or `vendor/bh/` without updatin
 
 Run `./scripts/verify.sh` before submitting changes. It runs:
 
-1. Required project files, license/notice presence, and artifact hygiene checks.
+1. Required project files and vendored license/notice presence checks.
 2. `blood check`
 3. `blood lint src/`
 4. `blood test`

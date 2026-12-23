@@ -6,7 +6,7 @@
 2. `<git_dir>/ziggity.ini`
 3. `<git_dir>/bliggity.ini`
 
-Like upstream `ziggity`, a `.ziggity.ini` file inside the working tree is **never read** (it prints a warning so you can move it into `.git/`).
+Full-line and unquoted inline comments starting with `#` or `;` are stripped. Like upstream `ziggity`, a `.ziggity.ini` file inside the working tree is **never read** (it shows a startup warning so you can move it into `.git/`).
 
 ## Example `.git/bliggity.ini`
 
@@ -16,7 +16,6 @@ file_sort = name            # name | status
 branch_sort = date          # date | alphabetical
 log_order = date            # date | topo | author_date
 commit_graph = on           # off | focused | on
-commit_graph_scope = current # current | all
 fetch_prune = git           # git | on | off
 
 # Commit editor guides
@@ -26,7 +25,6 @@ commit_body_guide = 72
 # Initial view toggles
 soft_wrap = false
 show_file_tree = false
-staging_split = false
 
 # 256-color palette indices (0-255)
 color.selected_bg = 24
@@ -52,6 +50,6 @@ color.footer = 12
 color.footer_key = 14
 ```
 
-## Parsed but not yet executed
+## Parsed but not yet executed or applied
 
-For forward compatibility with upstream `ziggity` configs, `src/config.blood` also parses `editor_command`, `ai.command`, `ai.commit.auto_title`, `ai.commit.auto_description`, `ai.commit.style_defaults`, and `command.<key>`, though `bliggity 0.1.0` does not execute them yet.
+For forward compatibility with upstream `ziggity` configs, `src/config.blood` also parses `commit_graph_scope`, `staging_split`, `editor_command`, `ai.command`, `ai.commit.auto_title`, `ai.commit.auto_description`, `ai.commit.style_defaults`, and `command.<key>`, though `bliggity 0.1.0` does not apply or execute them yet.

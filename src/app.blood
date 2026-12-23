@@ -13,6 +13,7 @@ pub enum Modal {
     ConfirmDeleteBranch
     ConfirmDropStash
     ConfirmForcePush
+    ConfirmHardReset
     ResetMenu
     StashMenu
     RebasePlan
@@ -107,13 +108,14 @@ pub struct App {
 }
 
 /// Initializes `App` completely in-process via `maria-rcks/bit` (`0` git subprocesses!).
-pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { lib.Pass } {
+pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { lib.Pass } {
     let app = App {}
     let snap = load_snapshot_in_process(120)?
     app.apply_snapshot(move snap)
     app.config = Config.load(app.summary.git_dir, app.summary.root)
     app.soft_wrap = app.config.soft_wrap
     sort_files(mut app.files, app.config.file_sort)
+    app.sort_branches()
     app.rebuild_derived()
     app.refresh_diff()
     if app.files.len() == 0 && app.commits.len() > 0 {
@@ -149,7 +151,7 @@ pub fn App.apply_snapshot(mut app: App, move snap: RepoSnapshot) {
     app.clamp_selections()
 }
 
-pub fn App.refresh(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+pub fn App.refresh(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let snap = load_snapshot_in_process(120) catch {
         lib.Pass {} => {
             app.set_toast("Failed to refresh repository", true)
@@ -158,8 +160,17 @@ pub fn App.refresh(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, 
     }
     app.apply_snapshot(move snap)
     sort_files(mut app.files, app.config.file_sort)
+    app.sort_branches()
     app.rebuild_derived()
     app.refresh_diff()
+}
+
+priv fn App.sort_branches(mut app: App) {
+    if app.config.branch_sort is .Alphabetical {
+        app.branches.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    } else {
+        app.branches.sort_by { a, b => std.Ord.cmp(b.timestamp, a.timestamp) }
+    }
 }
 
 pub fn App.rebuild_derived(mut app: App) {
@@ -197,7 +208,7 @@ pub fn App.set_toast(mut app: App, msg: str, is_error: bool) {
 }
 
 /// Refreshes the main preview diff 100% in-process via `maria-rcks/bit`!
-pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
     app.diff_scroll = 0
     app.staging_cursor = 0
     let d: ParsedDiff = match app.focus {
@@ -223,7 +234,12 @@ pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.Stat
                 .Local => {
                     if app.branch_sel < app.branches.len() {
                         let b = app.branches[app.branch_sel]
-                        load_commit_diff_in_process(b.oid, 3)
+                        if app.marked_ref is .Some(m) && !m.eq(b.name) {
+                            let (rc, out, _) = run_git(app.summary.root, ["diff", "$m...${b.name}"], mut app.command_log)
+                            if rc == 0 { parse_unified_diff(out) } else { load_commit_diff_in_process(b.oid, 3) }
+                        } else {
+                            load_commit_diff_in_process(b.oid, 3)
+                        }
                     } else { ParsedDiff {} }
                 }
                 .Tags => {
@@ -252,7 +268,7 @@ pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.Stat
 }
 
 /// Handles a decoded terminal event and returns true if the UI needs redrawing.
-pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     match ev {
         .Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return false }
@@ -260,22 +276,34 @@ pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os
             true
         }
         .Mouse { kind, row, .. } => {
-            if kind == terminal.MOUSE_SCROLL_UP {
-                app.move_selection(-2)
+            let delta: i64 = if kind == terminal.MOUSE_SCROLL_UP { -2 }
+                else if kind == terminal.MOUSE_SCROLL_DOWN { 2 }
+                else { let _ = row; return false }
+            if !(app.modal is .None) {
+                match app.modal {
+                    .Help => app.modal_scroll = step_index(app.modal_scroll, 32, delta),
+                    .CommandLog => app.modal_scroll = step_index(app.modal_scroll, app.command_log.len(), delta),
+                    .RecentRepos => app.modal_cursor = step_index(app.modal_cursor, app.recent_repos.len(), delta),
+                    .RebasePlan => app.rebase_cursor = step_index(app.rebase_cursor, app.rebase_items.len(), delta),
+                    _ => (),
+                }
                 true
-            } else if kind == terminal.MOUSE_SCROLL_DOWN {
-                app.move_selection(2)
+            } else if app.graph_viewer_open {
+                app.graph_viewer_scroll = step_index(app.graph_viewer_scroll, app.graph_viewer_lines.len(), delta)
+                true
+            } else if app.staging_mode {
+                app.staging_cursor = step_index(app.staging_cursor, app.current_diff.lines.len(), delta)
                 true
             } else {
-                let _ = row
-                false
+                app.move_selection(delta)
+                true
             }
         }
         _ => false,
     }
 }
 
-pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
 
     // Ctrl+C always quits immediately
@@ -492,7 +520,7 @@ priv fn App.handle_files_key(mut app: App, code: u32) needs { std.os.Libc, lib.R
     }
 }
 
-priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let n = app.current_diff.lines.len()
     match code {
         k if k == terminal.KEY_ESCAPE => { app.staging_mode = false; app.refresh_diff() }
@@ -512,16 +540,16 @@ priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib
     }
 }
 
-priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if app.staging_cursor >= app.current_diff.lines.len() { return }
     let ln = app.current_diff.lines[app.staging_cursor]
-    let patch_opt: Option<str> = match ln.kind {
+    let patch_opt: Option<Vec<u8>> = match ln.kind {
         .HunkHeader => match ln.hunk_index {
-            .Some(hi) => build_hunk_patch(app.current_diff, hi),
+            .Some(hi) => build_hunk_patch_bytes(app.current_diff, hi),
             .None => .None,
         }
-        .Added => build_line_patch(app.current_diff, app.staging_cursor, app.staging_staged || discard),
-        .Removed => build_line_patch(app.current_diff, app.staging_cursor, app.staging_staged || discard),
+        .Added => build_line_patch_bytes(app.current_diff, app.staging_cursor, app.staging_staged || discard),
+        .Removed => build_line_patch_bytes(app.current_diff, app.staging_cursor, app.staging_staged || discard),
         _ => .None,
     }
     let .Some(patch) = patch_opt else {
@@ -530,7 +558,7 @@ priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.
     }
     let cached = !discard || app.staging_staged
     let reverse = app.staging_staged || discard
-    let (ok, err) = apply_patch(app.summary.root, patch, cached, reverse, mut app.command_log)
+    let (ok, err) = apply_patch_bytes(app.summary.root, app.summary.git_dir, patch, cached, reverse, mut app.command_log)
     if ok {
         app.set_toast(if discard { "Discarded selection" } else if app.staging_staged { "Unstaged selection" } else { "Staged selection" }, false)
         app.refresh()
@@ -578,11 +606,8 @@ priv fn App.handle_branches_key(mut app: App, code: u32) needs { std.os.Libc, li
         }
         's' => {
             app.config.branch_sort = if app.config.branch_sort is .Date { .Alphabetical } else { .Date }
-            if app.config.branch_sort is .Alphabetical {
-                app.branches.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
-            } else {
-                app.branches.sort_by { a, b => std.Ord.cmp(b.timestamp, a.timestamp) }
-            }
+            app.sort_branches()
+            app.refresh_diff()
             app.set_toast(if app.config.branch_sort is .Date { "Sort: date" } else { "Sort: name" }, false)
         }
         'W' => {
@@ -673,12 +698,22 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
             else if code == terminal.KEY_ENTER && app.modal_cursor < n {
                 let target = app.recent_repos[app.modal_cursor].path.clone()
-                if change_dir(target) {
+                let prev = lib.cwd() catch { lib.Pass {} => "" }
+                if change_dir(target) && is_git_repo() {
                     app.modal = .None
                     app.refresh()
+                    app.config = Config.load(app.summary.git_dir, app.summary.root)
+                    app.soft_wrap = app.config.soft_wrap
+                    sort_files(mut app.files, app.config.file_sort)
+                    app.sort_branches()
+                    app.rebuild_derived()
+                    app.refresh_diff()
+                    record_recent_repo(app.summary.root)
+                    app.recent_repos = load_recent_repos()
                     app.set_toast("Switched to ${app.summary.name}", false)
                 } else {
-                    app.set_toast("Could not open $target", true)
+                    if !prev.is_empty() { let _ = change_dir(prev) }
+                    app.set_toast("Not a readable git repository: $target", true)
                 }
             }
         }
@@ -749,14 +784,26 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
                 app.do_push(true)
             } else if code == 'n' { app.modal = .None }
         }
+        .ConfirmHardReset => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                let (rc, _, err) = run_git(app.summary.root, ["reset", "--hard", app.confirm_target.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Reset --hard complete", false); app.refresh() }
+                else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+            } else if code == 'n' { app.modal = .None }
+        }
         .ResetMenu => {
             if code == 'j' || code == terminal.KEY_DOWN { if app.modal_cursor < 2 { app.modal_cursor += 1 } }
             else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
             else if code == terminal.KEY_ENTER {
-                let mode = if app.modal_cursor == 0 { "--soft" } else if app.modal_cursor == 1 { "--mixed" } else { "--hard" }
-                let (rc, _, err) = run_git(app.summary.root, ["reset", mode.clone(), app.confirm_target.clone()], mut app.command_log)
-                app.modal = .None
-                if rc == 0 { app.set_toast("Reset $mode complete", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+                if app.modal_cursor == 2 {
+                    app.modal = .ConfirmHardReset
+                } else {
+                    let mode = if app.modal_cursor == 0 { "--soft" } else { "--mixed" }
+                    let (rc, _, err) = run_git(app.summary.root, ["reset", mode.clone(), app.confirm_target.clone()], mut app.command_log)
+                    app.modal = .None
+                    if rc == 0 { app.set_toast("Reset $mode complete", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+                }
             }
         }
         .StashMenu => {
@@ -781,16 +828,27 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             else if code == terminal.KEY_ENTER {
                 let p = app.confirm_target.clone()
                 if app.modal_cursor == 0 {
-                    let _ = run_git(app.summary.root, ["checkout", "--ours", "--", p.clone()], mut app.command_log)
-                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
-                    app.set_toast("Resolved $p with ours", false)
+                    let (rc1, _, err1) = run_git(app.summary.root, ["checkout", "--ours", "--", p.clone()], mut app.command_log)
+                    if rc1 != 0 {
+                        app.set_toast(clip_text(err1.trim().clone(), 80), true)
+                    } else {
+                        let (rc2, _, err2) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                        if rc2 == 0 { app.set_toast("Resolved $p with ours", false) }
+                        else { app.set_toast(clip_text(err2.trim().clone(), 80), true) }
+                    }
                 } else if app.modal_cursor == 1 {
-                    let _ = run_git(app.summary.root, ["checkout", "--theirs", "--", p.clone()], mut app.command_log)
-                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
-                    app.set_toast("Resolved $p with theirs", false)
+                    let (rc1, _, err1) = run_git(app.summary.root, ["checkout", "--theirs", "--", p.clone()], mut app.command_log)
+                    if rc1 != 0 {
+                        app.set_toast(clip_text(err1.trim().clone(), 80), true)
+                    } else {
+                        let (rc2, _, err2) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                        if rc2 == 0 { app.set_toast("Resolved $p with theirs", false) }
+                        else { app.set_toast(clip_text(err2.trim().clone(), 80), true) }
+                    }
                 } else {
-                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
-                    app.set_toast("Marked $p resolved", false)
+                    let (rc, _, err) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                    if rc == 0 { app.set_toast("Marked $p resolved", false) }
+                    else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
                 }
                 app.modal = .None
                 app.refresh()
@@ -919,7 +977,11 @@ priv fn App.yank_current(mut app: App) {
             if app.file_sel < vis.len() { vis[app.file_sel].path.clone() } else { "" }
         }
         .Branches => {
-            if app.branch_sel < app.branches.len() { app.branches[app.branch_sel].name.clone() } else { "" }
+            match app.branch_tab {
+                .Local => if app.branch_sel < app.branches.len() { app.branches[app.branch_sel].name.clone() } else { "" },
+                .Remotes => if app.remote_sel < app.remotes.len() { app.remotes[app.remote_sel].fetch_url.clone() } else { "" },
+                .Tags => if app.tag_sel < app.tags.len() { app.tags[app.tag_sel].name.clone() } else { "" },
+            }
         }
         .Commits => {
             if app.commit_sel < app.commits.len() { app.commits[app.commit_sel].hash.clone() } else { "" }
@@ -955,7 +1017,7 @@ priv fn App.jump_hunk(mut app: App, delta: i64) {
     if app.staging_mode { app.staging_cursor = target } else { app.diff_scroll = target }
 }
 
-pub fn App.move_selection(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+pub fn App.move_selection(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
     match app.focus {
         .Files => {
             let n = app.visible_files().len()
@@ -991,7 +1053,7 @@ pub fn App.move_selection(mut app: App, delta: i64) needs { std.os.Libc, lib.Rea
     }
 }
 
-priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let order: [Focus; 5] = [.Status, .Files, .Branches, .Commits, .Stash]
     let cur: i64 = match app.focus {
         .Status => 0,
@@ -1006,7 +1068,7 @@ priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSy
     app.refresh_diff()
 }
 
-priv fn App.switch_tab(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+priv fn App.switch_tab(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
     match app.focus {
         .Files => {
             app.file_filter = if delta >= 0 { app.file_filter.next() } else { app.file_filter.prev() }

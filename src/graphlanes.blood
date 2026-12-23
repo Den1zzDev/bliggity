@@ -12,7 +12,8 @@ pub struct GraphRow {
     pub text: str
 }
 
-/// Computes compact inline commit graph prefixes (e.g. `○`, `│ ●`, `├─╯`) for a list of commits.
+/// Computes compact inline commit graph prefixes (e.g. `○`, `│ ●`, `●─╮`) for a list of commits.
+/// Properly collapses dead lanes and coalesces duplicate parent references when branches merge.
 pub fn compute_graph_lanes(commits: [Commit]) -> Vec<GraphRow> {
     let lanes: Vec<str> = []
     let lane_colors: Vec<u8> = []
@@ -72,42 +73,43 @@ pub fn compute_graph_lanes(commits: [Commit]) -> Vec<GraphRow> {
             line.push("╮")
         }
 
-        // Advance lane state for the next row.
-        if c.parents.len() == 0 {
-            if col < lanes.len() {
-                lanes[col] = ""
-            }
-        } else {
-            if col < lanes.len() {
-                lanes[col] = c.parents[0].clone()
-            }
-            for pi in 1..c.parents.len() {
-                let p = c.parents[pi]
-                let already = for l in lanes {
-                    if l.eq(p) { break true }
-                } else {
-                    false
+        // Advance lane state: replace `col` with first parent (or remove if root),
+        // and remove any duplicate lanes pointing to `c.hash` (coalescing merged tips).
+        let keep_lanes: Vec<str> = []
+        let keep_colors: Vec<u8> = []
+        let first_parent = if c.parents.len() > 0 { c.parents[0].clone() } else { "" }
+        for li in 0..lanes.len() {
+            if li == col {
+                if !first_parent.is_empty() && !vec_contains_str(keep_lanes, first_parent) {
+                    keep_lanes.push(first_parent.clone())
+                    keep_colors.push(c.author_color)
                 }
-                if !already && lanes.len() < max_lanes {
-                    lanes.push(p.clone())
-                    lane_colors.push(c.author_color)
+            } else {
+                let h = lanes[li]
+                if !h.eq(c.hash) && !h.is_empty() && !vec_contains_str(keep_lanes, h) {
+                    keep_lanes.push(h.clone())
+                    keep_colors.push(lane_colors[li])
                 }
             }
         }
-        // Collapse trailing empty lanes.
-        while lanes.len() > 0 && lanes[lanes.len() - 1].is_empty() {
-            let _ = lanes.pop() catch { std.NotFound { .. } => break }
-            let _ = lane_colors.pop() catch { std.NotFound { .. } => break }
-        }
-        // Compact interior empty lane if followed by live lanes.
-        let wi: u64 = 0
-        while wi < lanes.len() {
-            if lanes[wi].is_empty() {
-                lanes[wi] = "__done__"
+        // Add secondary merge parents not already tracked.
+        for pi in 1..c.parents.len() {
+            let p = c.parents[pi]
+            if !vec_contains_str(keep_lanes, p) && keep_lanes.len() < max_lanes {
+                keep_lanes.push(p.clone())
+                keep_colors.push(c.author_color)
             }
-            wi += 1
         }
+        lanes = keep_lanes
+        lane_colors = keep_colors
         rows.push(GraphRow { glyphs, text: line })
     }
     rows
+}
+
+priv fn vec_contains_str(xs: Vec<str>, needle: str) -> bool {
+    for x in xs {
+        if x.eq(needle) { return true }
+    }
+    false
 }

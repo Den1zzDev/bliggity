@@ -9,7 +9,11 @@ echo "[1/7] Checking required files and vendor licenses..."
 for f in \
   package.blood package.lock build.sh LICENSE NOTICE ORIGINS.md THIRD_PARTY_LICENSES.md \
   README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md AGENTS.md \
-  vendor/bit/LICENSE vendor/bh/LICENSE vendor/bh/json.blood \
+  vendor/bit/LICENSE vendor/bit/THIRD-PARTY.md \
+  vendor/bit/licenses/blood-MIT.txt vendor/bit/licenses/lgpl-2.1.txt \
+  vendor/bit/licenses/musl-MIT.txt vendor/bit/licenses/unicode.txt \
+  vendor/bh/LICENSE vendor/bh/json.blood \
+  vendor/ziggity/LICENSE \
   docs/ARCHITECTURE.md docs/comparison.md docs/features.md docs/keybindings.md docs/configuration.md \
   docs/bench/README.md docs/bench/results.json; do
   if [ ! -s "$f" ]; then
@@ -49,10 +53,12 @@ ver=$(./dist/bliggity --version)
 echo "version: $ver"
 echo "$ver" | grep -q '^bliggity '
 ./dist/bliggity --help | grep -q 'bliggity'
+empty_dir=$(mktemp -d)
+trap 'rm -rf "$empty_dir"' EXIT
 set +e
 ./dist/bliggity --bogus >/dev/null 2>&1
 rc_bogus=$?
-(cd /tmp && "$ROOT/dist/bliggity" >/dev/null 2>&1)
+(cd "$empty_dir" && "$ROOT/dist/bliggity" >/dev/null 2>&1)
 rc_norepo=$?
 set -e
 if [ "$rc_bogus" -ne 2 ]; then

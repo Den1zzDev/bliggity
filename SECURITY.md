@@ -19,7 +19,7 @@ Like upstream `ziggity`, `bliggity` refuses to load `.ziggity.ini` from a reposi
 
 ### Subprocess execution
 
-Fallback mutations (`add`, `commit`, `checkout`, `merge`, `rebase`, `stash`, `fetch`, `pull`, `push`, `git apply`) and PR status checks (`BLIGGITY_BH` / `gh`) pass explicit `args: Vec<str>` arrays to `std.sys.Command` without invoking a shell. File arguments passed to `git add`, `git restore`, and `git checkout` are preceded by `--` to prevent option injection.
+Fallback commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, `git apply`, `git log --graph`, `git diff A...B`) and PR status checks (`BLIGGITY_BH` / `gh`) pass explicit `args: Vec<str>` arrays to `std.sys.Command` without invoking a shell. File arguments passed to `git add`, `git restore`, and `git checkout` are preceded by `--` to prevent option injection.
 
 ### Terminal output sanitization
 
@@ -27,7 +27,7 @@ Untrusted repository strings (file paths, branch names, commit subjects, stash m
 
 ### Preview size limits
 
-In-process diff previews skip known binary extensions and cap inline text previews at `512 KiB` (`MAX_PREVIEW_BLOB_BYTES`) to prevent runaway memory usage on large assets.
+In-process diff previews skip known binary extensions, check disk/untracked file sizes with `stat` before reading, and cap inline text previews at `512 KiB` (`MAX_PREVIEW_BLOB_BYTES`) to prevent runaway memory usage on large assets.
 
 ### Vendored code & Blood toolchain
 
@@ -36,7 +36,7 @@ In-process diff previews skip known binary extensions and cap inline text previe
 
 ## Known security gaps
 
-- `apply_patch` writes a temporary patch file to `<repo_root>/.git/.bliggity_patch.tmp` and removes it afterward; a hard crash (`SIGKILL`) mid-apply can leave that file behind until manually deleted or overwritten.
+- `apply_patch_bytes` writes an exclusive `O_CREAT|O_EXCL` `0600` temp file inside `git_dir` (`.bliggity_patch_<nonce>.tmp`) and deletes it via `defer`; a hard crash (`SIGKILL`) mid-apply can still leave that file behind until manually removed.
 - `load_commit_diff_in_process` checks blob size after decompressing a blob from `lib.Store` (bounded by `bit`'s `MOST = 256 MiB` limit). Streaming or header-only size checks would lower worst-case peak RAM on huge non-binary blobs.
 - `config.blood` parses `editor_command`, `ai.command`, and `command.<key>` values in preparation for future feature parity; those commands are not executed in `0.1.0`.
-- `load_pr_statuses` invokes `BLIGGITY_BH` or `gh` from `PATH` when called; ensure your `PATH` and `BLIGGITY_BH` point to trusted binaries.
+- `load_pr_statuses` invokes `BLIGGITY_BH` or `gh` from `PATH` when called (not called automatically in `0.1.0`); ensure your `PATH` and `BLIGGITY_BH` point to trusted binaries.

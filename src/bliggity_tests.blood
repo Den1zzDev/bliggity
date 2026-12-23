@@ -37,19 +37,19 @@ test "textmatch helpers" {
     assert format_relative_age(1000, 1000) == "now"
 }
 
-test "config ini parser" {
+test "config ini parser handles inline comments" {
     let cfg = Config.default()
     cfg.apply_ini("""
 # comment
-file_sort = status
-branch_sort = alphabetical
-log_order = topo
+file_sort = status # group by status
+branch_sort = alphabetical ; alpha order
+log_order = topo # topological
 commit_graph = focused
 commit_summary_limit = 72
 commit_body_guide = 100
 soft_wrap = true
 color.selected_bg = 42
-command.x = "echo hi"
+command.x = "echo # keep hash"
 """)
     assert cfg.file_sort is .Status
     assert cfg.branch_sort is .Alphabetical
@@ -61,7 +61,7 @@ command.x = "echo hi"
     assert cfg.palette.selected_bg == 42
     assert cfg.custom_commands.len() == 1
     assert cfg.custom_commands[0].key == "x"
-    assert cfg.custom_commands[0].command == "echo hi"
+    assert cfg.custom_commands[0].command == "echo # keep hash"
 }
 
 test "donut fills plausible frame and handles empty grid" {
@@ -149,15 +149,18 @@ test "filetree collapses directories" {
     assert closed.len() == 2
 }
 
-test "graphlanes marks HEAD hollow" {
+test "graphlanes marks HEAD hollow and collapses merges" {
     let commits: Vec<Commit> = [
-        Commit { hash: "aaa", short_hash: "aaa", parents: ["bbb"], subject: "head", author: "A", date: "", is_head: true, author_color: 33 },
-        Commit { hash: "bbb", short_hash: "bbb", parents: [], subject: "init", author: "A", date: "", is_head: false, author_color: 33 },
+        Commit { hash: "m1", short_hash: "m1", parents: ["a1", "b1"], subject: "merge", author: "A", date: "", is_head: true, author_color: 33 },
+        Commit { hash: "b1", short_hash: "b1", parents: ["a1"], subject: "side", author: "B", date: "", is_head: false, author_color: 39 },
+        Commit { hash: "a1", short_hash: "a1", parents: [], subject: "init", author: "A", date: "", is_head: false, author_color: 33 },
     ]
     let rows = compute_graph_lanes(commits)
-    assert rows.len() == 2
+    assert rows.len() == 3
     assert rows[0].text.contains("○")
-    assert rows[1].text.contains("●")
+    assert rows[2].text.contains("●")
+    assert !rows[2].text.contains("__done__")
+    assert rows[2].glyphs.len() == 1
 }
 
 test "prstatus parses JSON via maria-rcks/bh" {
@@ -255,6 +258,95 @@ test "headless tui renders all panels and modals" {
 
     app.modal = .Commit
     app.commit_summary = "feat: ship bliggity"
+    app.commit_body = "line one\nlonger second line"
     let _ = ta.draw { v => draw_app(app, mut v) }
     assert ta.contains("Summary (19/50)")
+    assert ta.contains("Body (18/72 cols)")
+
+    // Help overlay scrolls to bottom bindings
+    app.modal = .Help
+    app.modal_scroll = 25
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("? / q")
+
+    // Untracked discard modal warns of permanent delete
+    app.modal = .ConfirmDiscard
+    app.confirm_target = "scratch.txt"
+    app.confirm_flag = true
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Permanently delete untracked")
+
+    // Escape sequences in repo name, root path, and conflict modal title are sanitized
+    app.summary.name = "repo\u{1b}[31mEVIL"
+    app.summary.root = "/tmp/\u{1b}[31mBAD"
+    app.modal = .ConflictMenu
+    app.confirm_target = "bad\u{1b}[32mfile.txt"
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert !ta.contains("\u{1b}[31m")
+    assert !ta.contains("\u{1b}[32m")
+}
+
+test "apply_patch_bytes handles untracked, CRLF, and linked worktrees" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-patch-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$dir/crlf.txt", "one\r\ntwo\r\n")?
+        let _ = run_git(dir, ["add", "--", "crlf.txt"], mut log)
+        let _ = run_git(dir, ["commit", "-m", "init"], mut log)
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(dir)
+        defer {
+            if !prev.is_empty() { let _ = change_dir(prev) }
+        }
+
+        // 1. Untracked file hunk stage
+        std.sys.write_text("$dir/untracked.txt", "hello\nworld\n")?
+        let ud = load_file_diff_in_process("untracked.txt", false, true, 3)
+        assert ud.is_new_file
+        let .Some(upatch) = build_hunk_patch_bytes(ud, 0) else { fail std.NotFound {} }
+        let snap = load_snapshot_in_process(20)?
+        let (uok, uerr) = apply_patch_bytes(snap.summary.root, snap.summary.git_dir, upatch, true, false, mut log)
+        if !uok { dbg(uerr) }
+        assert uok
+
+        // 2. CRLF file hunk stage
+        std.sys.write_text("$dir/crlf.txt", "one\r\nTWO\r\n")?
+        let cd = load_file_diff_in_process("crlf.txt", false, false, 3)
+        let .Some(cpatch) = build_hunk_patch_bytes(cd, 0) else { fail std.NotFound {} }
+        let (cok, cerr) = apply_patch_bytes(snap.summary.root, snap.summary.git_dir, cpatch, true, false, mut log)
+        if !cok { dbg(cerr) }
+        assert cok
+
+        // 3. Linked worktree apply_patch_bytes uses git_dir (not .git dir)
+        let wt_dir = "$dir-wt"
+        let (wrc, _, _) = run_git(dir, ["worktree", "add", "-b", "wt", wt_dir.clone()], mut log)
+        assert wrc == 0
+        defer { let _ = run_git(dir, ["worktree", "remove", "--force", wt_dir.clone()], mut log) }
+        assert change_dir(wt_dir)
+        let wt_snap = load_snapshot_in_process(20)?
+        std.sys.write_text("$wt_dir/new_wt.txt", "in worktree\n")?
+        let wd = load_file_diff_in_process("new_wt.txt", false, true, 3)
+        let .Some(wpatch) = build_hunk_patch_bytes(wd, 0) else { fail std.NotFound {} }
+        let (wok, werr) = apply_patch_bytes(wt_snap.summary.root, wt_snap.summary.git_dir, wpatch, true, false, mut log)
+        if !wok { dbg(werr) }
+        assert wok
+    }
 }

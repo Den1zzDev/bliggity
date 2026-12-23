@@ -9,7 +9,10 @@ ziggity project, maria-rcks, or the Blood language maintainers.
 "ziggity" is used to identify the upstream terminal Git UI project that
 inspired bliggity's interface, keybindings, benchmarks, and workflows.
 
-Because bliggity vendors library code from maria-rcks/bit (GPL-2.0-only),
-the combined project is distributed under the GNU General Public License v2.0
-only (see LICENSE). Upstream components retain their original licenses as
-summarized in THIRD_PARTY_LICENSES.md and ORIGINS.md.
+Because bliggity vendors library code from maria-rcks/bit (GPL-2.0-only,
+including xdiff ported from git under LGPL-2.1-or-later), the combined project
+is distributed under the GNU General Public License v2.0 only (see LICENSE).
+Upstream components retain their original licenses as summarized in
+THIRD_PARTY_LICENSES.md and ORIGINS.md, with license texts stored under
+vendor/bit/LICENSE, vendor/bit/THIRD-PARTY.md, vendor/bit/licenses/,
+vendor/bh/LICENSE, and vendor/ziggity/LICENSE.

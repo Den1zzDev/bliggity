@@ -381,11 +381,17 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
 /// Max blob size (bytes) read for in-process diff previews to keep RSS low.
 const MAX_PREVIEW_BLOB_BYTES: u64 = 524_288
 
+priv fn file_too_large(path: str) -> bool needs { lib.StatSys } {
+    let st = std.sys.zero_stat()
+    if lib.StatSys.stat(lib.c_path(path), mut st) != 0 { return false }
+    std.sys.stat_size(st).to_u64() > MAX_PREVIEW_BLOB_BYTES
+}
+
 /// Computes a file diff 100% in-process using `maria-rcks/bit`'s object store + `lib.diff_lines`!
 pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, context_lines: u64 = 3) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
     if untracked {
         if looks_binary_path(path) {
-            let out = ParsedDiff {}
+            let out = ParsedDiff { is_new_file: true }
             out.lines.push(DiffLine { kind: .Note, text: "Binary file $path" })
             return out
         }
@@ -394,13 +400,13 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
             .Some(r) => "${r.root}/$path",
             .None => path.clone(),
         }
-        let content = try { std.sys.Fs.read(full_path)? } catch { std.sys.IoError { .. } => [] }
-        if content.len() > MAX_PREVIEW_BLOB_BYTES {
-            let out = ParsedDiff {}
-            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (${content.len()} bytes)" })
+        if file_too_large(full_path) {
+            let out = ParsedDiff { is_new_file: true }
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
             return out
         }
-        return diff_bytes_in_process(path, [], content, context_lines)
+        let content = try { std.sys.Fs.read(full_path)? } catch { std.sys.IoError { .. } => [] }
+        return diff_bytes_with_mode(path, [], content, context_lines, true, false)
     }
     let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff {} }
     let packed = (lib.map_file("${repo.common}/packed-refs") catch { lib.Pass {} => .None }) ?? std.ReadMap.empty()
@@ -420,34 +426,45 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
     }
 
     if staged {
-        let head_bytes: Vec<u8> = match (try { lib.read_ref(repo, packed, "HEAD")? } catch { lib.Pass {} => .None }) {
-            .Some(h_id) => {
-                match find_blob_in_commit(mut store, h_id, path) {
-                    .Some(b_oid) => read_blob_bytes(mut store, b_oid),
-                    .None => [],
-                }
-            }
+        let head_oid_found: Option<lib.Oid> = match (try { lib.read_ref(repo, packed, "HEAD")? } catch { lib.Pass {} => .None }) {
+            .Some(h_id) => find_blob_in_commit(mut store, h_id, path),
+            .None => .None,
+        }
+        let head_bytes: Vec<u8> = match head_oid_found {
+            .Some(b_oid) => read_blob_bytes(mut store, b_oid),
             .None => [],
         }
-        return diff_bytes_in_process(path, head_bytes, index_bytes, context_lines)
+        if head_bytes.len() > MAX_PREVIEW_BLOB_BYTES || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
+            let out = ParsedDiff {}
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
+            return out
+        }
+        return diff_bytes_with_mode(path, head_bytes, index_bytes, context_lines, head_oid_found.is_none(), !found_ix)
     }
 
     let disk_path = "${repo.root}/$path"
-    let disk_bytes = try { std.sys.Fs.read(disk_path)? } catch { std.sys.IoError { .. } => [] }
-    if disk_bytes.len() > MAX_PREVIEW_BLOB_BYTES || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
+    if file_too_large(disk_path) || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
         let out = ParsedDiff {}
-        out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview" })
+        out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
         return out
     }
-    diff_bytes_in_process(path, index_bytes, disk_bytes, context_lines)
+    let disk_exists = exists_quiet(disk_path)
+    let disk_bytes = if disk_exists {
+        try { std.sys.Fs.read(disk_path)? } catch { std.sys.IoError { .. } => [] }
+    } else {
+        []
+    }
+    diff_bytes_with_mode(path, index_bytes, disk_bytes, context_lines, false, !disk_exists)
 }
 
 /// Computes a commit's full diff (against first parent) 100% in-process via `maria-rcks/bit`!
+/// Also peels annotated tag OIDs to their target commit.
 pub fn load_commit_diff_in_process(oid_hex: str, context_lines: u64 = 3) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env } {
-    let .Some(oid) = lib.Oid.from_hex(oid_hex) else { return ParsedDiff {} }
+    let .Some(raw_oid) = lib.Oid.from_hex(oid_hex) else { return ParsedDiff {} }
     let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff {} }
     let store = lib.open_store(repo.common) catch { lib.Pass {} => return ParsedDiff {} }
     defer lib.close_store(move store)
+    let oid = peel_to_commit(mut store, raw_oid)
     let c = lib.read_commit(mut store, oid) catch { lib.Pass {} => return ParsedDiff {} }
     let msg = commit_full_message(c.text)
     let (author_name, author_date) = commit_author_info(c.text)
@@ -501,8 +518,30 @@ pub fn load_commit_diff_in_process(oid_hex: str, context_lines: u64 = 3) -> Pars
     out
 }
 
+priv fn peel_to_commit(mut store: lib.Store, oid: lib.Oid) -> lib.Oid needs { std.os.Libc } {
+    let cur = oid
+    for _ in 0..8 {
+        let obj = lib.read_object(mut store, cur) catch { lib.Pass {} => return cur }
+        if obj.kind is .Commit { return cur }
+        if !(obj.kind is .Tag) { return cur }
+        let txt = std.text.from_utf8_lossy(obj.data)
+        let next: Option<lib.Oid> = .None
+        for line in txt.lines() {
+            if line.starts_with("object ") {
+                next = lib.Oid.from_hex(line[7..line.len()])
+                break
+            }
+        }
+        let .Some(n) = next else { return cur }
+        cur = n
+    }
+    cur
+}
+
 /// Runs a `git` subprocess (only for mutations, network ops, and rare commands) and logs it.
 pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) -> (i32, str, str) needs { std.sys.Process } {
+    let is_net = args.len() > 0 && (args[0] == "fetch" || args[0] == "pull" || args[0] == "push")
+    let timeout: u64 = if is_net { 120_000_000_000 } else { 30_000_000_000 }
     let label = "git ${std.text.join(args, " ")}"
     let cmd = std.sys.Command {
         program: "git",
@@ -510,7 +549,7 @@ pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) ->
         cwd: repo_root.clone(),
         stdout: .Capture,
         stderr: .Capture,
-        timeout_ns: 30_000_000_000,
+        timeout_ns: timeout,
     }
     let res = try {
         std.sys.run_bytes(cmd, 2_097_152)?
@@ -539,29 +578,51 @@ pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) ->
     (code, out_s, err_s)
 }
 
-/// Applies a patch via `git apply` (used for single-hunk / single-line staging and discarding).
-pub fn apply_patch(repo_root: str, patch: str, cached: bool, reverse: bool, mut log: Vec<CommandLogEntry>) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
-    let tmp_path = "$repo_root/.git/.bliggity_patch.tmp"
-    try {
-        std.sys.write_text(tmp_path, patch)?
+/// Applies raw patch bytes via `git apply` using a unique `O_CREAT|O_EXCL` `0600` temp file
+/// inside `git_dir` (works in linked worktrees and submodules where `.git` is a file).
+pub fn apply_patch_bytes(repo_root: str, git_dir: str, patch: [u8], cached: bool, reverse: bool, mut log: Vec<CommandLogEntry>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    let nonce = std.sys.Clock.now()
+    let tmp_path = "$git_dir/.bliggity_patch_${nonce}.tmp"
+    let fd = try {
+        std.os.Libc.open(tmp_path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
     } catch {
-        std.sys.IoError { .. } => return (false, "could not write temp patch"),
+        std.os.Errno { .. } => return (false, "could not create exclusive temp patch file"),
     }
+    let wrote_ok = try {
+        let off: u64 = 0
+        while off < patch.len {
+            let n = std.os.Libc.write(fd, patch[off..patch.len])?
+            if n <= 0 { break }
+            off += n.to_u64()
+        }
+        off == patch.len
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    std.os.close_quiet(std.os.from_raw(fd))
+    defer {
+        let rm_ok = try {
+            std.sys.Fs.remove(tmp_path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !rm_ok {
+            log.push(CommandLogEntry { command: "rm $tmp_path", exit_code: -1, elapsed_ms: 0, output: "failed to remove temp patch" })
+        }
+    }
+    if !wrote_ok { return (false, "could not write temp patch file") }
     let args: Vec<str> = ["apply", "--unidiff-zero"]
     if cached { args.push("--cached") }
     if reverse { args.push("--reverse") }
     args.push(tmp_path.clone())
     let (code, _, err) = run_git(repo_root, args, mut log)
-    let rm_ok = try {
-        std.sys.Fs.remove(tmp_path)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    if !rm_ok {
-        log.push(CommandLogEntry { command: "rm $tmp_path", exit_code: -1, elapsed_ms: 0, output: "failed to remove temp patch" })
-    }
     (code == 0, err)
+}
+
+/// String wrapper around `apply_patch_bytes`.
+pub fn apply_patch(repo_root: str, git_dir: str, patch: str, cached: bool, reverse: bool, mut log: Vec<CommandLogEntry>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    apply_patch_bytes(repo_root, git_dir, patch, cached, reverse, mut log)
 }
 
 /// Smart push: tries `git push`; on non-fast-forward rejection, offers `--force-with-lease`.

@@ -14,7 +14,12 @@ pub enum DiffLineKind {
 
 pub struct DiffLine {
     pub kind: DiffLineKind
+    /// Display text (EOL stripped, safe UTF-8).
     pub text: str
+    /// Exact line bytes (without prefix `+/-`/` `, WITH `\r` preserved when present).
+    pub raw: Vec<u8> = []
+    /// True if this line originally ended with `\n`.
+    pub has_newline: bool = true
     /// 1-based line number in old file (0 if not applicable).
     pub old_lineno: u64 = 0
     /// 1-based line number in new file (0 if not applicable).
@@ -40,18 +45,32 @@ pub struct ParsedDiff {
     pub lines: Vec<DiffLine> = []
     pub added_count: u64 = 0
     pub removed_count: u64 = 0
+    pub is_new_file: bool = false
+    pub is_deleted_file: bool = false
 }
 
-/// Builds a `ParsedDiff` directly in-process using `maria-rcks/bit`'s `lib.diff_lines` (git's xdiff)!
-/// Zero subprocess overhead.
+/// Builds a `ParsedDiff` directly in-process using `maria-rcks/bit`'s `lib.diff_lines` (git's xdiff).
+/// Preserves exact raw bytes (including `\r`) and missing-final-newline state for patch generation.
 pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], context_lines: u64 = 3) -> ParsedDiff {
-    let result = ParsedDiff {}
-    result.header_lines.push("diff --git a/$path b/$path")
-    result.header_lines.push("--- a/$path")
-    result.header_lines.push("+++ b/$path")
-    result.lines.push(DiffLine { kind: .FileHeader, text: "diff --git a/$path b/$path" })
-    result.lines.push(DiffLine { kind: .FileHeader, text: "--- a/$path" })
-    result.lines.push(DiffLine { kind: .FileHeader, text: "+++ b/$path" })
+    let is_new = old_bytes.len == 0 && new_bytes.len > 0
+    let is_del = new_bytes.len == 0 && old_bytes.len > 0
+    diff_bytes_with_mode(path, old_bytes, new_bytes, context_lines, is_new, is_del)
+}
+
+/// Same as `diff_bytes_in_process`, with explicit old/new file existence flags.
+pub fn diff_bytes_with_mode(path: str, old_bytes: [u8], new_bytes: [u8], context_lines: u64, is_new_file: bool, is_deleted_file: bool) -> ParsedDiff {
+    let result = ParsedDiff { is_new_file, is_deleted_file }
+    let hdr_diff = "diff --git a/$path b/$path"
+    let hdr_old = if is_new_file { "--- /dev/null" } else { "--- a/$path" }
+    let hdr_new = if is_deleted_file { "+++ /dev/null" } else { "+++ b/$path" }
+    result.header_lines.push(hdr_diff.clone())
+    if is_new_file { result.header_lines.push("new file mode 100644") }
+    if is_deleted_file { result.header_lines.push("deleted file mode 100644") }
+    result.header_lines.push(hdr_old.clone())
+    result.header_lines.push(hdr_new.clone())
+    for hl in result.header_lines {
+        result.lines.push(DiffLine { kind: .FileHeader, text: hl.clone() })
+    }
 
     if std.bytes.eq(old_bytes, new_bytes) {
         return result
@@ -67,7 +86,6 @@ pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], contex
     let n_changes = d.changes.len()
     if n_changes == 0 { return result }
 
-    // Group nearby changes into unified hunks separated by > 2 * context_lines.
     let ci: u64 = 0
     while ci < n_changes {
         let group_start = ci
@@ -108,10 +126,13 @@ pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], contex
         for k in group_start..=group_end {
             let ch = d.changes[k]
             while ai < ch.old && bi < ch.new {
-                let raw_line = trim_eol(d.a.line(old_bytes, ai))
+                let raw_full = d.a.line(old_bytes, ai)
+                let (content, has_nl) = split_lf(raw_full)
                 result.lines.push(DiffLine {
                     kind: .Context,
-                    text: " ${safe_utf8(raw_line)}",
+                    text: " ${safe_utf8(trim_cr(content))}",
+                    raw: std.slice.to_vec(content),
+                    has_newline: has_nl,
                     old_lineno: ai + 1,
                     new_lineno: bi + 1,
                     hunk_index: .Some(h_idx),
@@ -120,22 +141,27 @@ pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], contex
                 bi += 1
             }
             for _ in 0..ch.old_count {
-                let raw_line = trim_eol(d.a.line(old_bytes, ai))
+                let raw_full = d.a.line(old_bytes, ai)
+                let (content, has_nl) = split_lf(raw_full)
                 result.lines.push(DiffLine {
                     kind: .Removed,
-                    text: "-${safe_utf8(raw_line)}",
+                    text: "-${safe_utf8(trim_cr(content))}",
+                    raw: std.slice.to_vec(content),
+                    has_newline: has_nl,
                     old_lineno: ai + 1,
                     hunk_index: .Some(h_idx),
                 })
-                result.added_count += 0
                 result.removed_count += 1
                 ai += 1
             }
             for _ in 0..ch.new_count {
-                let raw_line = trim_eol(d.b.line(new_bytes, bi))
+                let raw_full = d.b.line(new_bytes, bi)
+                let (content, has_nl) = split_lf(raw_full)
                 result.lines.push(DiffLine {
                     kind: .Added,
-                    text: "+${safe_utf8(raw_line)}",
+                    text: "+${safe_utf8(trim_cr(content))}",
+                    raw: std.slice.to_vec(content),
+                    has_newline: has_nl,
                     new_lineno: bi + 1,
                     hunk_index: .Some(h_idx),
                 })
@@ -144,10 +170,13 @@ pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], contex
             }
         }
         while ai < old_hi && bi < new_hi {
-            let raw_line = trim_eol(d.a.line(old_bytes, ai))
+            let raw_full = d.a.line(old_bytes, ai)
+            let (content, has_nl) = split_lf(raw_full)
             result.lines.push(DiffLine {
                 kind: .Context,
-                text: " ${safe_utf8(raw_line)}",
+                text: " ${safe_utf8(trim_cr(content))}",
+                raw: std.slice.to_vec(content),
+                has_newline: has_nl,
                 old_lineno: ai + 1,
                 new_lineno: bi + 1,
                 hunk_index: .Some(h_idx),
@@ -184,8 +213,9 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
     let h_first: u64 = 0
 
     for raw_line in raw.lines() {
-        let line = if raw_line.ends_with("\r") { raw_line[0..raw_line.len() - 1] } else { raw_line }
-        if line.starts_with("@@ ") {
+        let has_cr = raw_line.ends_with("\r")
+        let body_no_cr = if has_cr { raw_line[0..raw_line.len() - 1] } else { raw_line }
+        if body_no_cr.starts_with("@@ ") {
             if cur_hunk is .Some(_) {
                 result.hunks.push(DiffHunk {
                     header: h_header.clone(),
@@ -197,20 +227,20 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
                     end_line: result.lines.len(),
                 })
             }
-            let (os, oc, ns, nc) = parse_hunk_header(line)
+            let (os, oc, ns, nc) = parse_hunk_header(body_no_cr)
             h_old_start = os
             h_old_count = oc
             h_new_start = ns
             h_new_count = nc
             old_no = os
             new_no = ns
-            h_header = line.clone()
+            h_header = body_no_cr.clone()
             h_first = result.lines.len()
             let idx = result.hunks.len()
             cur_hunk = .Some(idx)
             result.lines.push(DiffLine {
                 kind: .HunkHeader,
-                text: line.clone(),
+                text: body_no_cr.clone(),
                 old_lineno: os,
                 new_lineno: ns,
                 hunk_index: .Some(idx),
@@ -218,15 +248,17 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
             continue
         }
         if cur_hunk is .None {
-            if line.starts_with("diff ") || line.starts_with("index ") || line.starts_with("--- ") || line.starts_with("+++ ") || line.starts_with("new file") || line.starts_with("deleted file") || line.starts_with("similarity") || line.starts_with("rename ") {
-                result.header_lines.push(line.clone())
-                result.lines.push(DiffLine { kind: .FileHeader, text: line.clone() })
+            if body_no_cr.starts_with("diff ") || body_no_cr.starts_with("index ") || body_no_cr.starts_with("--- ") || body_no_cr.starts_with("+++ ") || body_no_cr.starts_with("new file") || body_no_cr.starts_with("deleted file") || body_no_cr.starts_with("similarity") || body_no_cr.starts_with("rename ") {
+                if body_no_cr.starts_with("new file") { result.is_new_file = true }
+                if body_no_cr.starts_with("deleted file") { result.is_deleted_file = true }
+                result.header_lines.push(body_no_cr.clone())
+                result.lines.push(DiffLine { kind: .FileHeader, text: body_no_cr.clone() })
             } else {
-                result.lines.push(DiffLine { kind: .Note, text: line.clone() })
+                result.lines.push(DiffLine { kind: .Note, text: body_no_cr.clone() })
             }
             continue
         }
-        if line.starts_with("diff ") {
+        if body_no_cr.starts_with("diff ") {
             result.hunks.push(DiffHunk {
                 header: h_header.clone(),
                 old_start: h_old_start,
@@ -237,31 +269,42 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
                 end_line: result.lines.len(),
             })
             cur_hunk = .None
-            result.lines.push(DiffLine { kind: .FileHeader, text: line.clone() })
+            result.lines.push(DiffLine { kind: .FileHeader, text: body_no_cr.clone() })
             continue
         }
-        if line.starts_with("+") {
+        if body_no_cr.starts_with("\\ No newline") {
+            let n = result.lines.len()
+            if n > 0 { result.lines[n - 1].has_newline = false }
+            continue
+        }
+        if body_no_cr.starts_with("+") {
             result.added_count += 1
+            let content: [u8] = raw_line[1..raw_line.len()]
             result.lines.push(DiffLine {
                 kind: .Added,
-                text: line.clone(),
+                text: body_no_cr.clone(),
+                raw: std.slice.to_vec(content),
                 new_lineno: new_no,
                 hunk_index: cur_hunk,
             })
             new_no += 1
-        } else if line.starts_with("-") {
+        } else if body_no_cr.starts_with("-") {
             result.removed_count += 1
+            let content: [u8] = raw_line[1..raw_line.len()]
             result.lines.push(DiffLine {
                 kind: .Removed,
-                text: line.clone(),
+                text: body_no_cr.clone(),
+                raw: std.slice.to_vec(content),
                 old_lineno: old_no,
                 hunk_index: cur_hunk,
             })
             old_no += 1
-        } else if line.starts_with(" ") {
+        } else if body_no_cr.starts_with(" ") {
+            let content: [u8] = raw_line[1..raw_line.len()]
             result.lines.push(DiffLine {
                 kind: .Context,
-                text: line.clone(),
+                text: body_no_cr.clone(),
+                raw: std.slice.to_vec(content),
                 old_lineno: old_no,
                 new_lineno: new_no,
                 hunk_index: cur_hunk,
@@ -269,7 +312,7 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
             old_no += 1
             new_no += 1
         } else {
-            result.lines.push(DiffLine { kind: .Note, text: line.clone(), hunk_index: cur_hunk })
+            result.lines.push(DiffLine { kind: .Note, text: body_no_cr.clone(), hunk_index: cur_hunk })
         }
     }
     if cur_hunk is .Some(_) {
@@ -286,31 +329,38 @@ pub fn parse_unified_diff(raw: str) -> ParsedDiff {
     result
 }
 
-/// Builds a `git apply`-ready patch containing a single hunk.
-pub fn build_hunk_patch(d: ParsedDiff, hunk_idx: u64) -> Option<str> {
+/// Builds a `git apply`-ready patch bytes containing a single hunk (preserving raw CRLF/EOF/bytes).
+pub fn build_hunk_patch_bytes(d: ParsedDiff, hunk_idx: u64) -> Option<Vec<u8>> {
     if hunk_idx >= d.hunks.len() { return .None }
     let h = d.hunks[hunk_idx]
-    let out = ""
+    let out = std.bytes.Bytes.new()
     for hl in d.header_lines {
-        out.push(hl)
-        out.push("\n")
+        out.push_str(hl)
+        out.push_byte('\n')
     }
-    for i in h.first_line..h.end_line {
-        out.push(d.lines[i].text)
-        out.push("\n")
+    out.push_str(h.header)
+    out.push_byte('\n')
+    for i in (h.first_line + 1)..h.end_line {
+        emit_patch_line(mut out, d.lines[i], d.lines[i].kind)
     }
-    .Some(out)
+    .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-/// Builds a `git apply`-ready patch containing only a single changed line from a hunk.
-/// When `reverse` is false, unselected `-` lines become context and unselected `+` lines are dropped.
-pub fn build_line_patch(d: ParsedDiff, line_idx: u64, reverse: bool) -> Option<str> {
+/// String wrapper for hunk patch generation (convenient for ASCII/UTF-8 tests and display).
+pub fn build_hunk_patch(d: ParsedDiff, hunk_idx: u64) -> Option<str> {
+    let .Some(bytes) = build_hunk_patch_bytes(d, hunk_idx) else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// Builds a `git apply`-ready patch bytes containing only a single changed line from a hunk.
+/// Preserves exact raw bytes (CRLF, non-UTF-8) and `\ No newline at end of file`.
+pub fn build_line_patch_bytes(d: ParsedDiff, line_idx: u64, reverse: bool) -> Option<Vec<u8>> {
     if line_idx >= d.lines.len() { return .None }
     let target = d.lines[line_idx]
     if !(target.kind is .Added) && !(target.kind is .Removed) { return .None }
     let .Some(h_idx) = target.hunk_index else { return .None }
     let h = d.hunks[h_idx]
-    let body: Vec<str> = []
+    let body = std.bytes.Bytes.new()
     let old_cnt: u64 = 0
     let new_cnt: u64 = 0
     for i in (h.first_line + 1)..h.end_line {
@@ -318,30 +368,26 @@ pub fn build_line_patch(d: ParsedDiff, line_idx: u64, reverse: bool) -> Option<s
         let is_sel = i == line_idx
         match ln.kind {
             .Context => {
-                body.push(ln.text.clone())
+                emit_patch_line(mut body, ln, .Context)
                 old_cnt += 1
                 new_cnt += 1
             }
             .Added => {
                 if is_sel {
-                    body.push(ln.text.clone())
+                    emit_patch_line(mut body, ln, .Added)
                     new_cnt += 1
                 } else if reverse {
-                    let ctx = " "
-                    ctx.push(ln.text[1..ln.text.len()])
-                    body.push(ctx)
+                    emit_patch_line(mut body, ln, .Context)
                     old_cnt += 1
                     new_cnt += 1
                 }
             }
             .Removed => {
                 if is_sel {
-                    body.push(ln.text.clone())
+                    emit_patch_line(mut body, ln, .Removed)
                     old_cnt += 1
                 } else if !reverse {
-                    let ctx = " "
-                    ctx.push(ln.text[1..ln.text.len()])
-                    body.push(ctx)
+                    emit_patch_line(mut body, ln, .Context)
                     old_cnt += 1
                     new_cnt += 1
                 }
@@ -349,22 +395,48 @@ pub fn build_line_patch(d: ParsedDiff, line_idx: u64, reverse: bool) -> Option<s
             _ => (),
         }
     }
-    let out = ""
+    let out = std.bytes.Bytes.new()
     for hl in d.header_lines {
-        out.push(hl)
-        out.push("\n")
+        out.push_str(hl)
+        out.push_byte('\n')
     }
-    let os = h.old_start
-    let ns = h.new_start
-    out.push("@@ -$os,$old_cnt +$ns,$new_cnt @@\n")
-    for b in body {
-        out.push(b)
-        out.push("\n")
-    }
-    .Some(out)
+    let os = if old_cnt == 0 { 0u64 } else { h.old_start }
+    let ns = if new_cnt == 0 { 0u64 } else { h.new_start }
+    out.push_str("@@ -$os,$old_cnt +$ns,$new_cnt @@\n")
+    out.push_bytes(body.view_of())
+    .Some(std.bytes.Bytes.into_vec(move out))
 }
 
-/// Parses `@@ -old_start,old_count +new_start,new_count @@`.
+/// String wrapper for single-line patch generation.
+pub fn build_line_patch(d: ParsedDiff, line_idx: u64, reverse: bool) -> Option<str> {
+    let .Some(bytes) = build_line_patch_bytes(d, line_idx, reverse) else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+priv fn emit_patch_line(mut out: std.bytes.Bytes, ln: DiffLine, as_kind: DiffLineKind) {
+    let prefix: u8 = match as_kind {
+        .Added => '+',
+        .Removed => '-',
+        .Context => ' ',
+        _ => {
+            out.push_str(ln.text)
+            out.push_byte('\n')
+            return
+        }
+    }
+    out.push_byte(prefix)
+    if ln.raw.len() > 0 || ln.text.len() <= 1 {
+        out.push_bytes(ln.raw)
+    } else {
+        let fallback: [u8] = ln.text[1..ln.text.len()]
+        out.push_bytes(fallback)
+    }
+    out.push_byte('\n')
+    if !ln.has_newline {
+        out.push_str("\\ No newline at end of file\n")
+    }
+}
+
 priv fn parse_hunk_header(line: str) -> (u64, u64, u64, u64) {
     let os: u64 = 1
     let oc: u64 = 1
@@ -405,11 +477,20 @@ priv fn is_binary(data: [u8]) -> bool {
     false
 }
 
-priv fn trim_eol(line: [u8]) -> [u8] {
-    let end = line.len
-    if end > 0 && line[end - 1] == '\n' { end -= 1 }
-    if end > 0 && line[end - 1] == '\r' { end -= 1 }
-    line[0..end]
+priv fn split_lf(line: [u8]) -> ([u8], bool) {
+    if line.len > 0 && line[line.len - 1] == '\n' {
+        (line[0..line.len - 1], true)
+    } else {
+        (line, false)
+    }
+}
+
+priv fn trim_cr(line: [u8]) -> [u8] {
+    if line.len > 0 && line[line.len - 1] == '\r' {
+        line[0..line.len - 1]
+    } else {
+        line
+    }
 }
 
 priv fn safe_utf8(b: [u8]) -> str {

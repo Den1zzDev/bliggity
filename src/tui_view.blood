@@ -32,10 +32,18 @@ pub fn draw_app(app: App, mut v: tui.View<AppMsg>) {
         .RecentRepos => draw_recent_repos_modal(app, mut v, p),
         .Commit => draw_commit_modal(app, mut v, p),
         .NewBranch => draw_input_modal(app, mut v, p, "New Branch", "Branch name:"),
-        .ConfirmDiscard => draw_confirm_modal(mut v, p, "Discard Changes", "Discard ${app.confirm_target}? (y/n)"),
+        .ConfirmDiscard => {
+            let msg = if app.confirm_flag {
+                "Permanently delete untracked ${app.confirm_target}? (cannot be undone) (y/n)"
+            } else {
+                "Discard unstaged changes to ${app.confirm_target}? (y/n)"
+            }
+            draw_confirm_modal(mut v, p, "Discard Changes", msg)
+        }
         .ConfirmDeleteBranch => draw_confirm_modal(mut v, p, "Delete Branch", "Force delete branch ${app.confirm_target}? (y/n)"),
         .ConfirmDropStash => draw_confirm_modal(mut v, p, "Drop Stash", "Drop ${app.confirm_target}? (y/n)"),
         .ConfirmForcePush => draw_confirm_modal(mut v, p, "Push Rejected", "Retry with --force-with-lease? (y/n)"),
+        .ConfirmHardReset => draw_confirm_modal(mut v, p, "Confirm Hard Reset", "Hard reset to ${short_hash_of(app.confirm_target)}? Discards ALL uncommitted changes! (y/n)"),
         .ResetMenu => draw_menu_modal(mut v, p, "Reset Commit", ["Soft (keep staged)", "Mixed (keep unstaged)", "Hard (discard all)"], app.modal_cursor),
         .StashMenu => draw_menu_modal(mut v, p, "Stash Menu", ["Stash tracked changes", "Stash including untracked", "Stash keeping index"], app.modal_cursor),
         .ConflictMenu => draw_menu_modal(mut v, p, "Resolve Conflict: ${clip_text(app.confirm_target, 28)}", ["Take ours", "Take theirs", "Mark resolved"], app.modal_cursor),
@@ -72,8 +80,8 @@ priv fn draw_status_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u16)
         let s = app.summary
         let ab = if s.ahead > 0 || s.behind > 0 { " ↑${s.ahead} ↓${s.behind}" } else { "" }
         let st_lbl = if !(s.state is .Clean) { " [${s.state.label()}]" } else { "" }
-        v.text(
-            "1 ${s.name} · ${s.branch}$ab$st_lbl",
+        v.text_untrusted(
+            single_line("1 ${s.name} · ${s.branch}$ab$st_lbl"),
             foreground: tui.Color.palette(if active { p.accent } else { p.title }),
             bold: active,
         )
@@ -94,8 +102,16 @@ priv fn draw_files_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u16) 
         if vis.len() == 0 {
             v.text("  clean", foreground: tui.Color.palette(p.muted))
         } else if app.config.show_file_tree && app.file_tree.len() > 0 {
-            let t_end = std.num.min(app.file_tree.len(), max_rows)
-            for ti in 0..t_end {
+            let sel_row: u64 = 0
+            for idx in 0..app.file_tree.len() {
+                if app.file_tree[idx].file_index is .Some(fi) && fi == app.file_sel {
+                    sel_row = idx
+                    break
+                }
+            }
+            let t_start = window_start(sel_row, app.file_tree.len(), max_rows)
+            let t_end = std.num.min(t_start + max_rows, app.file_tree.len())
+            for ti in t_start..t_end {
                 let tr = app.file_tree[ti]
                 let is_sel = match tr.file_index { .Some(fi) => fi == app.file_sel, .None => false }
                 let bg = if is_sel { tui.Color.palette(if active { p.selected_bg } else { p.inactive_selected_bg }) } else { tui.Color.default() }
@@ -134,10 +150,11 @@ priv fn draw_branches_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u1
     let active = app.focus is .Branches
     let bc = border_color(p, active)
     let max_rows = if h > 3 { (h - 3).to_u64() } else { 1 }
-    let hdr = "3 ${app.branch_tab.label()}  [Local Remotes Tags]"
+    let mark_tag = match app.marked_ref { .Some(m) => " [mark:${single_line(m)}]", .None => "" }
+    let hdr = "3 ${app.branch_tab.label()}  [Local Remotes Tags]$mark_tag"
 
     v.col_keyed("p_branches", width: .Fill, height: .fixed(h), border: .Rounded, border_color: bc, padding: .x(1)) { v =>
-        v.text(hdr, foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
+        v.text_untrusted(single_line(hdr), foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
         match app.branch_tab {
             .Local => {
                 let start = window_start(app.branch_sel, app.branches.len(), max_rows)
@@ -278,7 +295,7 @@ priv fn draw_about_donut(app: App, mut v: tui.View<AppMsg>, p: Palette, max_rows
     let dw = dh * 2 + 8
     let lines = donut_lines(app.donut_frame, dw, dh)
     v.text("bliggity  v0.1.0  ·  in-process git via maria-rcks/bit  ·  PR JSON via maria-rcks/bh", foreground: tui.Color.palette(p.accent), bold: true)
-    v.text("Repo: ${app.summary.root}  ·  HEAD: ${app.summary.head_short}  ·  Staged: ${app.summary.staged_count}  Unstaged: ${app.summary.unstaged_count}  Untracked: ${app.summary.untracked_count}", foreground: tui.Color.palette(p.title))
+    v.text_untrusted(single_line("Repo: ${app.summary.root}  ·  HEAD: ${app.summary.head_short}  ·  Staged: ${app.summary.staged_count}  Unstaged: ${app.summary.unstaged_count}  Untracked: ${app.summary.untracked_count}"), foreground: tui.Color.palette(p.title))
     v.text("", foreground: tui.Color.palette(p.muted))
     for l in lines {
         v.text(l, foreground: tui.Color.palette(p.hunk))
@@ -296,7 +313,10 @@ priv fn draw_unified_diff(app: App, mut v: tui.View<AppMsg>, p: Palette, max_row
     let anchor = if app.staging_mode { app.staging_cursor } else { app.diff_scroll }
     let start = window_start(anchor, lines.len(), max_rows)
     let end = std.num.min(start + max_rows, lines.len())
+    let wrap_w: u64 = if v.cols > 4 { (v.cols - 4).to_u64() } else { 40 }
+    let emitted: u64 = 0
     for i in start..end {
+        if emitted >= max_rows { break }
         let ln = lines[i]
         let is_cur = app.staging_mode && i == app.staging_cursor
         let bg = if is_cur { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
@@ -308,8 +328,25 @@ priv fn draw_unified_diff(app: App, mut v: tui.View<AppMsg>, p: Palette, max_row
             .Context => tui.Color.palette(p.title),
             .Note => tui.Color.palette(p.muted),
         }
-        v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
-            v.text_untrusted(single_line(ln.text), foreground: fg, background: bg)
+        let clean = single_line(ln.text)
+        if app.soft_wrap && clean.len() > wrap_w {
+            let off: u64 = 0
+            while off < clean.len() && emitted < max_rows {
+                let lim = std.num.min(off + wrap_w, clean.len())
+                let cut = if lim < clean.len() { clean.floor_char_boundary(lim) } else { lim }
+                let safe_cut = if cut <= off { std.num.min(off + 1, clean.len()) } else { cut }
+                let chunk = clean[off..safe_cut]
+                v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
+                    v.text_untrusted(chunk, foreground: fg, background: bg)
+                }
+                emitted += 1
+                off = safe_cut
+            }
+        } else {
+            v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
+                v.text_untrusted(clean, foreground: fg, background: bg)
+            }
+            emitted += 1
         }
     }
 }
@@ -335,14 +372,38 @@ priv fn draw_sbs_diff(app: App, mut v: tui.View<AppMsg>, p: Palette, max_rows: u
                 let nlno = if r.new_lineno > 0 { "${r.new_lineno}" } else { " " }
                 v.row(width: .Fill, height: .fixed(1)) { v =>
                     v.box(width: .Fill, height: .fixed(1)) { v =>
-                        v.text_untrusted("$olno ${single_line(r.old_text)}", foreground: ofg)
+                        if r.kind is .Changed && r.old_spans.len() > 0 {
+                            draw_spanned_text(mut v, "$olno ", r.old_text, r.old_spans, ofg, tui.Color.palette(p.word_del_bg))
+                        } else {
+                            v.text_untrusted("$olno ${single_line(r.old_text)}", foreground: ofg)
+                        }
                     }
                     v.text("│", foreground: tui.Color.palette(p.muted))
                     v.box(width: .Fill, height: .fixed(1)) { v =>
-                        v.text_untrusted("$nlno ${single_line(r.new_text)}", foreground: nfg)
+                        if r.kind is .Changed && r.new_spans.len() > 0 {
+                            draw_spanned_text(mut v, "$nlno ", r.new_text, r.new_spans, nfg, tui.Color.palette(p.word_add_bg))
+                        } else {
+                            v.text_untrusted("$nlno ${single_line(r.new_text)}", foreground: nfg)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+priv fn draw_spanned_text(mut v: tui.View<AppMsg>, prefix: str, text: str, spans: [WordSpan], fg: tui.Color, hi_bg: tui.Color) {
+    let raw = text
+    v.rich { v =>
+        v.span(prefix, tui.Style { foreground: fg })
+        for sp in spans {
+            let lo = std.num.min(sp.start, raw.len())
+            let hi = std.num.min(sp.end, raw.len())
+            if hi <= lo { continue }
+            let part: str = raw[lo..hi].clone()
+            let seg = single_line(part)
+            let bg = if sp.kind is .Equal { tui.Color.default() } else { hi_bg }
+            v.span(seg, tui.Style { foreground: fg, background: bg })
         }
     }
 }
@@ -412,12 +473,15 @@ priv fn draw_help_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
         v.col(width: .Fill, height: .Fill) { v =>
             let q = if app.help_query.is_empty() { "" } else { "  [filter: ${app.help_query}]" }
             v.text("Keybindings$q (esc/? to close, type to filter)", foreground: tui.Color.palette(p.accent), bold: true)
-            let shown: u64 = 0
+            let filtered: Vec<str> = []
             for e in entries {
                 if !app.help_query.is_empty() && !contains_icase(e, app.help_query) { continue }
-                if shown >= 19 { break }
-                v.text(e, foreground: tui.Color.palette(p.title))
-                shown += 1
+                filtered.push(e.clone())
+            }
+            let h_start = window_start(app.modal_scroll, filtered.len(), 19)
+            let h_end = std.num.min(h_start + 19, filtered.len())
+            for hi in h_start..h_end {
+                v.text(filtered[hi], foreground: tui.Color.palette(p.title))
             }
         }
     }
@@ -464,12 +528,17 @@ priv fn draw_commit_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let slen = app.commit_summary.len()
     let sc = if slen > slim { tui.Color.palette(p.unstaged) } else { tui.Color.palette(p.active) }
     let title = if app.commit_amend { "Amend Commit" } else { "Commit Message" }
+    let max_body_col: u64 = 0
+    for bl in app.commit_body.lines() {
+        if bl.len() > max_body_col { max_body_col = bl.len() }
+    }
+    let body_color = if max_body_col > app.config.commit_body_guide { tui.Color.palette(p.warning) } else { tui.Color.palette(p.muted) }
     v.overlay("ov_commit", width: .fixed(76), height: .fixed(14), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text("$title  (tab:field  enter:commit  esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
             v.text("Summary ($slen/$slim):", foreground: sc)
-            v.text_untrusted("${app.commit_summary}${if !app.commit_focus_body { "_" } else { "" }}", foreground: tui.Color.palette(p.selected_fg))
-            v.text("Body (guide ${app.config.commit_body_guide} cols):", foreground: tui.Color.palette(p.muted))
+            v.text_untrusted("${single_line(app.commit_summary)}${if !app.commit_focus_body { "_" } else { "" }}", foreground: tui.Color.palette(p.selected_fg))
+            v.text("Body ($max_body_col/${app.config.commit_body_guide} cols):", foreground: body_color)
             v.text_untrusted("${single_line(app.commit_body)}${if app.commit_focus_body { "_" } else { "" }}", foreground: tui.Color.palette(p.title))
         }
     }
@@ -478,7 +547,7 @@ priv fn draw_commit_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt: str) {
     v.overlay("ov_input", width: .fixed(56), height: .fixed(7), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
-            v.text(title, foreground: tui.Color.palette(p.accent), bold: true)
+            v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.accent), bold: true)
             v.text(prompt, foreground: tui.Color.palette(p.muted))
             v.text_untrusted("${app.input_text}_", foreground: tui.Color.palette(p.selected_fg))
         }
@@ -489,7 +558,7 @@ priv fn draw_confirm_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, msg:
     v.overlay("ov_confirm", width: .fixed(60), height: .fixed(6), border: .Rounded, border_color: tui.Color.palette(p.warning), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text(title, foreground: tui.Color.palette(p.warning), bold: true)
-            v.text_untrusted(msg, foreground: tui.Color.palette(p.title))
+            v.text_untrusted(single_line(msg), foreground: tui.Color.palette(p.title))
         }
     }
 }
@@ -498,7 +567,7 @@ priv fn draw_menu_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, items: 
     let h = (items.len() + 4).to_u16()
     v.overlay("ov_menu", width: .fixed(56), height: .fixed(h), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
-            v.text(title, foreground: tui.Color.palette(p.accent), bold: true)
+            v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.accent), bold: true)
             for i in 0..items.len {
                 let bg = if i == cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
                 let fg = if i == cursor { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }

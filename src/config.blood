@@ -106,7 +106,8 @@ pub fn Config.apply_ini(mut cfg: Config, text: str) {
         }
         let eq = line.find("=") catch { std.NotFound { .. } => continue }
         let key = line[0..eq].trim()
-        let val = strip_quotes(line[eq + 1..line.len()].trim())
+        let raw_val = strip_inline_comment(line[eq + 1..line.len()].trim())
+        let val = strip_quotes(raw_val.trim())
         if key.is_empty() { continue }
         if key.starts_with("color.") {
             let cname = key[6..key.len()]
@@ -183,6 +184,21 @@ priv fn Config.set_color(mut cfg: Config, name: str, idx: u8) {
         "footer_key" => cfg.palette.footer_key = idx,
         _ => (),
     }
+}
+
+priv fn strip_inline_comment(s: str) -> str {
+    let b: [u8] = s
+    let in_single = false
+    let in_double = false
+    for i in 0..b.len {
+        let c = b[i]
+        if c == '\'' && !in_double { in_single = !in_single }
+        else if c == '"' && !in_single { in_double = !in_double }
+        else if (c == '#' || c == ';') && !in_single && !in_double {
+            return s[0..i].clone()
+        }
+    }
+    s.clone()
 }
 
 priv fn strip_quotes(s: str) -> str {

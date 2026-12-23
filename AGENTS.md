@@ -29,8 +29,8 @@
 
 ## Enforced rules
 
-1. Keep all Git read paths in-process via `vendor/bit/lib/` (`0` git subprocesses on load and while idle).
-2. Keep `vendor/bit/LICENSE`, `vendor/bh/LICENSE`, `LICENSE` (GPL-2.0-only), `NOTICE`, `ORIGINS.md`, and `THIRD_PARTY_LICENSES.md` accurate whenever vendored files change.
+1. Keep primary Git read paths in-process via `vendor/bit/lib/` (`0` git subprocesses on load and while idle; only `ctrl+l` `git log --graph` and `W`-marked `git diff A...B` currently call `git`).
+2. Keep `vendor/bit/LICENSE`, `vendor/bit/THIRD-PARTY.md`, `vendor/bit/licenses/*`, `vendor/bh/LICENSE`, `vendor/ziggity/LICENSE`, `LICENSE` (GPL-2.0-only), `NOTICE`, `ORIGINS.md`, and `THIRD_PARTY_LICENSES.md` accurate whenever vendored files change.
 3. Never auto-read `.ziggity.ini` from a working tree.
 4. Pass explicit `args: Vec<str>` arrays to `std.sys.Command` (no shell). Always use `--` before path operands in `git add`, `git restore`, and `git checkout`.
 5. Keep build outputs (`.blood/`, `dist/`, `*.o`, `*.ll`) out of git.

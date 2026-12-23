@@ -8,8 +8,9 @@
 # 1. Build static bliggity
 ./build.sh
 
-# 2. Clone and build upstream ziggity (needs Zig 0.17.1)
-git clone --depth 1 https://github.com/simoarpe/ziggity /tmp/ziggity
+# 2. Clone upstream ziggity at the benchmarked commit and build (needs Zig 0.17.1)
+git clone https://github.com/simoarpe/ziggity /tmp/ziggity
+git -C /tmp/ziggity checkout e0d7f269afa0fd2df6a10750a8b71ba21502bded
 (cd /tmp/ziggity && zig build -Doptimize=ReleaseSafe)
 
 # 3. Run ziggity's own bench.py comparing dist/bliggity vs ziggity
@@ -21,17 +22,18 @@ python3 /tmp/ziggity/docs/bench/bench.py \
   --json docs/bench/results.json
 ```
 
-Note that `bench.py`'s `--ziggity` slot is `bliggity` and `--lazygit` slot is upstream `ziggity` in that command.
+Note that `bench.py`'s `--ziggity` slot holds `bliggity` and `--lazygit` holds upstream `ziggity` in that command. Sanitize local paths before committing `results.json`.
 
 ## Snapshot
 
-[results.json](results.json) records the 2026-12-23 Linux `x86_64` run comparing `bliggity 0.1.0` (`1,944,304 B`, static musl) against `ziggity 0.77.0` (`2,464,360 B`, static `ReleaseSafe`):
+[results.json](results.json) records the 2026-12-23 Linux `x86_64` run comparing the final `bliggity 0.1.0` (`1,979,952 B`, static musl) against `ziggity 0.77.0-dev` (`2,464,360 B`, static `ReleaseSafe`):
 
-- Binary size: `1.9 MB` vs `2.4 MB`
+- Binary size: `1.9 MiB` (`1,979,952 B`) vs `2.4 MiB` (`2,464,360 B`)
 - Dynamic libraries: `0` vs `0`
-- Startup median (30 runs): `0.154 ms` vs `0.273 ms`
+- Startup median (30 runs): `0.119 ms` vs `0.198 ms`
 - Git subprocesses to load repo: `0` vs `20`
 - Peak parallel git processes: `0` vs `7`
-- Settled / peak RSS: `3.11 MiB` / `5.13 MiB` vs `9.42 MiB` / `11.31 MiB`
-- Git subprocesses over 10 s idle: `0` vs `38`
-- Own CPU / total CPU over 10 s: `0 ms` / `0 ms` vs `0 ms` / `187.4 ms`
+- Settled RSS (median): `3.14 MiB` vs `13.00 MiB`
+- Peak RSS (median of per-run peaks): `5.74 MiB` (`4.59`–`5.89 MiB`) vs `13.00 MiB` (`11.86`–`14.42 MiB`)
+- Git subprocesses over 10 s idle: `0` vs `37`
+- Own CPU / total CPU over 10 s: `0 ms` / `0 ms` vs `0 ms` / `214.2 ms`
