@@ -1,0 +1,91 @@
+/// Collapsible directory tree builder for the Files panel (mirrors ziggity/src/filetree.zig).
+namespace bliggity
+
+@derive(Copy, Eq, Show)
+pub enum TreeRowKind {
+    Dir
+    File
+}
+
+pub struct TreeRow {
+    pub kind: TreeRowKind
+    pub depth: u64
+    pub label: str
+    /// Full directory path (for `Dir`) or full file path (for `File`).
+    pub path: str
+    /// Index into the caller's visible file slice when `kind` is `File`.
+    pub file_index: Option<u64> = .None
+    pub expanded: bool = true
+    pub has_staged: bool = false
+    pub has_unstaged: bool = false
+    pub conflict: bool = false
+}
+
+/// Builds a flattened, collapsible tree of `files`, respecting `collapsed` directory paths.
+pub fn build_file_tree(files: [FileStatus], collapsed: Set<str>) -> Vec<TreeRow> {
+    let rows: Vec<TreeRow> = []
+    let prev_dirs: Vec<str> = []
+    for fi in 0..files.len {
+        let f = files[fi]
+        let parts = f.path.split("/")
+        let dir_count = if parts.len() > 1 { parts.len() - 1 } else { 0 }
+        let common: u64 = 0
+        while common < prev_dirs.len() && common < dir_count && prev_dirs[common].eq(parts[common]) {
+            common += 1
+        }
+        let hidden = for d in 0..common {
+            let dp = join_prefix(parts, d + 1)
+            if collapsed.contains(dp) {
+                break true
+            }
+        } else {
+            false
+        }
+        while prev_dirs.len() > common {
+            let _ = prev_dirs.pop() catch { std.NotFound { .. } => break }
+        }
+        let cur_path = ""
+        for d in 0..dir_count {
+            if d > 0 { cur_path.push("/") }
+            cur_path.push(parts[d])
+            if d >= common {
+                prev_dirs.push(parts[d].clone())
+                if !hidden {
+                    let is_col = collapsed.contains(cur_path)
+                    rows.push(TreeRow {
+                        kind: .Dir,
+                        depth: d,
+                        label: parts[d].clone(),
+                        path: cur_path.clone(),
+                        expanded: !is_col,
+                    })
+                    if is_col { hidden = true }
+                }
+            }
+        }
+        if !hidden {
+            let leaf = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { f.path.clone() }
+            rows.push(TreeRow {
+                kind: .File,
+                depth: dir_count,
+                label: leaf,
+                path: f.path.clone(),
+                file_index: .Some(fi),
+                has_staged: f.has_staged,
+                has_unstaged: f.has_unstaged,
+                conflict: f.conflict,
+            })
+        }
+    }
+    rows
+}
+
+priv fn join_prefix(parts: Vec<str>, count: u64) -> str {
+    let out = ""
+    let n = std.num.min(count, parts.len())
+    for i in 0..n {
+        if i > 0 { out.push("/") }
+        out.push(parts[i])
+    }
+    out
+}

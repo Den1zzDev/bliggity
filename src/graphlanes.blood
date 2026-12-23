@@ -1,0 +1,113 @@
+/// Inline DAG commit graph lane calculator (one row per commit, hollow `○` for HEAD).
+namespace bliggity
+
+@derive(Eq, Show)
+pub struct GraphGlyph {
+    pub ch: str
+    pub color: u8
+}
+
+pub struct GraphRow {
+    pub glyphs: Vec<GraphGlyph>
+    pub text: str
+}
+
+/// Computes compact inline commit graph prefixes (e.g. `○`, `│ ●`, `├─╯`) for a list of commits.
+pub fn compute_graph_lanes(commits: [Commit]) -> Vec<GraphRow> {
+    let lanes: Vec<str> = []
+    let lane_colors: Vec<u8> = []
+    let rows: Vec<GraphRow> = []
+    let max_lanes: u64 = 6
+
+    for ci in 0..commits.len {
+        let c = commits[ci]
+        let found: Option<u64> = .None
+        for li in 0..lanes.len() {
+            if lanes[li].eq(c.hash) {
+                found = .Some(li)
+                break
+            }
+        }
+        let col = match found {
+            .Some(li) => li,
+            .None => {
+                let nc = lanes.len()
+                if nc < max_lanes {
+                    lanes.push(c.hash.clone())
+                    lane_colors.push(c.author_color)
+                }
+                std.num.min(nc, max_lanes - 1)
+            }
+        }
+        if col < lane_colors.len() {
+            lane_colors[col] = c.author_color
+        }
+
+        let glyphs: Vec<GraphGlyph> = []
+        let line = ""
+        let node_sym = if c.is_head { "○" } else { "●" }
+        let n_active = lanes.len()
+        let extra_merge = c.parents.len() > 1
+
+        for li in 0..n_active {
+            if li == col {
+                glyphs.push(GraphGlyph { ch: node_sym.clone(), color: c.author_color })
+                line.push(node_sym)
+            } else {
+                glyphs.push(GraphGlyph { ch: "│", color: lane_colors[li] })
+                line.push("│")
+            }
+            if li + 1 < n_active {
+                if extra_merge && li == col {
+                    glyphs.push(GraphGlyph { ch: "─", color: c.author_color })
+                    line.push("─")
+                } else {
+                    glyphs.push(GraphGlyph { ch: " ", color: 0 })
+                    line.push(" ")
+                }
+            }
+        }
+        if extra_merge && col + 1 == n_active && n_active < max_lanes {
+            glyphs.push(GraphGlyph { ch: "╮", color: c.author_color })
+            line.push("╮")
+        }
+
+        // Advance lane state for the next row.
+        if c.parents.len() == 0 {
+            if col < lanes.len() {
+                lanes[col] = ""
+            }
+        } else {
+            if col < lanes.len() {
+                lanes[col] = c.parents[0].clone()
+            }
+            for pi in 1..c.parents.len() {
+                let p = c.parents[pi]
+                let already = for l in lanes {
+                    if l.eq(p) { break true }
+                } else {
+                    false
+                }
+                if !already && lanes.len() < max_lanes {
+                    lanes.push(p.clone())
+                    lane_colors.push(c.author_color)
+                }
+            }
+        }
+        // Collapse trailing empty lanes.
+        while lanes.len() > 0 && lanes[lanes.len() - 1].is_empty() {
+            let _ = lanes.pop() catch { std.NotFound { .. } => break }
+            let _ = lane_colors.pop() catch { std.NotFound { .. } => break }
+        }
+        // Compact interior empty lane if followed by live lanes.
+        let wi: u64 = 0
+        while wi < lanes.len() {
+            if lanes[wi].is_empty() {
+                lanes[wi] = "__done__"
+            }
+            wi += 1
+        }
+        rows.push(GraphRow { glyphs, text: line })
+    }
+    rows
+}

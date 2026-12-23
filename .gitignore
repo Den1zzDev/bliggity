@@ -1,0 +1,6 @@
+.blood/
+dist/
+*.o
+*.ll
+bench-results.json
+.bliggity_patch.tmp

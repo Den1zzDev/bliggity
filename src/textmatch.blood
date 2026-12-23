@@ -1,0 +1,155 @@
+/// Text matching and filtering helpers for lists, keybindings help, and paths.
+namespace bliggity
+
+/// Returns true if `haystack` contains `needle` ignoring ASCII case.
+pub fn contains_icase(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let h: [u8] = haystack
+    let n: [u8] = needle
+    if n.len > h.len { return false }
+    let limit = h.len - n.len
+    for i in 0..=limit {
+        let ok = for j in 0..n.len {
+            if ascii_lower(h[i + j]) != ascii_lower(n[j]) {
+                break false
+            }
+        } else {
+            true
+        }
+        if ok { return true }
+    }
+    false
+}
+
+/// Subsequence fuzzy match ignoring ASCII case (e.g. "mbl" matches "model.blood").
+pub fn fuzzy_match(haystack: str, query: str) -> bool {
+    if query.is_empty() { return true }
+    let h: [u8] = haystack
+    let q: [u8] = query
+    let qi: u64 = 0
+    for b in h {
+        if ascii_lower(b) == ascii_lower(q[qi]) {
+            qi += 1
+            if qi == q.len { return true }
+        }
+    }
+    false
+}
+
+/// Lowercases an ASCII byte.
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Case-insensitive ASCII equality.
+pub fn eq_icase(a: str, b: str) -> bool {
+    let x: [u8] = a
+    let y: [u8] = b
+    if x.len != y.len { return false }
+    for i in 0..x.len {
+        if ascii_lower(x[i]) != ascii_lower(y[i]) { return false }
+    }
+    true
+}
+
+/// Truncate or pad string to display nicely in fixed columns.
+pub fn clip_text(s: str, max_len: u64) -> str {
+    if max_len == 0 { return "" }
+    if s.len() <= max_len { return s.clone() }
+    if max_len <= 1 { return s[0..s.floor_char_boundary(max_len)].clone() }
+    let cut = s.floor_char_boundary(max_len - 1)
+    let out = s[0..cut].clone()
+    out.push("…")
+    out
+}
+
+/// Formats a byte count or line count into a concise badge.
+pub fn short_hash_of(oid: str) -> str {
+    if oid.len() <= 7 { oid.clone() } else { oid[0..7].clone() }
+}
+
+/// Formats a Unix timestamp (seconds) as a compact YYYY-MM-DD HH:MM UTC string.
+pub fn format_timestamp_utc(secs: u64) -> str {
+    let days = secs / 86400
+    let rem = secs % 86400
+    let hour = rem / 3600
+    let minute = (rem % 3600) / 60
+    let (year, month, day) = civil_from_days(days.to_i64())
+    let out = std.bytes.Bytes.with_capacity(16)
+    push_pad(mut out, year.to_u64(), 4)
+    out.push_byte('-')
+    push_pad(mut out, month.to_u64(), 2)
+    out.push_byte('-')
+    push_pad(mut out, day.to_u64(), 2)
+    out.push_byte(' ')
+    push_pad(mut out, hour, 2)
+    out.push_byte(':')
+    push_pad(mut out, minute, 2)
+    out.to_str() ?? ""
+}
+
+/// Formats a relative time delta (`now - then`) like "5m", "3h", "2d", "4w".
+pub fn format_relative_age(now_secs: u64, then_secs: u64) -> str {
+    if then_secs == 0 || now_secs <= then_secs { return "now" }
+    let d = now_secs - then_secs
+    if d < 60 { return "${d}s" }
+    if d < 3600 { return "${d / 60}m" }
+    if d < 86400 { return "${d / 3600}h" }
+    if d < 604800 { return "${d / 86400}d" }
+    if d < 2592000 { return "${d / 604800}w" }
+    if d < 31536000 { return "${d / 2592000}mo" }
+    "${d / 31536000}y"
+}
+
+priv fn push_pad(mut b: std.bytes.Bytes, v: u64, width: u64) {
+    let s = std.text.show(v)
+    let pad = if width > s.len() { width - s.len() } else { 0 }
+    for _ in 0..pad { b.push_byte('0') }
+    b.push_str(s)
+}
+
+/// Howard Hinnant's civil-from-days algorithm.
+priv fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let zz = z + 719468
+    let era = if zz >= 0 { zz } else { zz - 146096 } / 146097
+    let doe = zz - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let yr = if m <= 2 { y + 1 } else { y }
+    (yr, m, d)
+}
+
+/// Base64 encoder (used for OSC 52 clipboard escape sequences).
+pub fn base64_encode(input: [u8]) -> str {
+    let table: [u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.with_capacity(((input.len + 2) / 3) * 4)
+    let i: u64 = 0
+    while i < input.len {
+        let a = input[i].to_u32()
+        let has_b = i + 1 < input.len
+        let has_c = i + 2 < input.len
+        let b = if has_b { input[i + 1].to_u32() } else { 0 }
+        let c = if has_c { input[i + 2].to_u32() } else { 0 }
+        let triple = (a << 16) | (b << 8) | c
+        out.push_byte(table[((triple >> 18) & 0x3f).to_u64()])
+        out.push_byte(table[((triple >> 12) & 0x3f).to_u64()])
+        out.push_byte(if has_b { table[((triple >> 6) & 0x3f).to_u64()] } else { '=' })
+        out.push_byte(if has_c { table[(triple & 0x3f).to_u64()] } else { '=' })
+        i += 3
+    }
+    out.to_str() ?? ""
+}
+
+/// Sanitizes text for safe single-line terminal rendering (strips control chars).
+pub fn single_line(s: str) -> str {
+    if !terminal.has_term_hazard(s) && !s.contains("\n") && !s.contains("\r") && !s.contains("\t") {
+        return s.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    terminal.push_sanitized(mut out, s, false)
+    out.to_str() ?? ""
+}

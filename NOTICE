@@ -1,0 +1,15 @@
+bliggity
+Copyright (c) 2026 Den1zz
+
+bliggity is an unofficial fork of ziggity (https://github.com/simoarpe/ziggity),
+rewritten in Blood and powered in-process by Blood projects from maria-rcks.
+It is not affiliated with, endorsed by, or sponsored by Simone Arpe, the
+ziggity project, maria-rcks, or the Blood language maintainers.
+
+"ziggity" is used to identify the upstream terminal Git UI project that
+inspired bliggity's interface, keybindings, benchmarks, and workflows.
+
+Because bliggity vendors library code from maria-rcks/bit (GPL-2.0-only),
+the combined project is distributed under the GNU General Public License v2.0
+only (see LICENSE). Upstream components retain their original licenses as
+summarized in THIRD_PARTY_LICENSES.md and ORIGINS.md.

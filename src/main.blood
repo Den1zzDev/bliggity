@@ -1,0 +1,63 @@
+/// bliggity — fast terminal UI for Git written in Blood, powered by maria-rcks/bit and maria-rcks/bh.
+namespace bliggity
+
+pub const VERSION: str = "0.1.0"
+
+const HELP_TEXT: str = """
+bliggity — a fast terminal UI for Git in Blood
+
+Usage:
+  bliggity              Launch the TUI in the current git repository
+  bliggity --help       Show this help and exit
+  bliggity --version    Show the version and exit
+
+Powered in-process by maria-rcks/bit (Git engine in Blood)
+and maria-rcks/bh (GitHub PR JSON parser in Blood).
+Press ? inside the app for keybindings.
+"""
+
+pub fn main() -> u8 {
+    // Fast path for --help / --version before initializing any repo or TUI resources.
+    let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    if argv.len() > 0 {
+        let a = argv[0]
+        if a == "-h" || a == "--help" {
+            return provide { std.sys.SystemStdio } {
+                try { std.sys.Stdio.write_out(HELP_TEXT)?; 0 } catch { std.sys.IoError { .. } => 1 }
+            }
+        }
+        if a == "-v" || a == "-V" || a == "--version" {
+            return provide { std.sys.SystemStdio } {
+                try { std.sys.Stdio.write_out("bliggity $VERSION\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+            }
+        }
+        if a.starts_with("-") {
+            return provide { std.sys.SystemStdio } {
+                std.sys.Stdio.eprintln("bliggity: unknown option '$a'\nTry 'bliggity --help'.")
+                2
+            }
+        }
+    }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        std.os.ExitCleanup,
+    } {
+        let app = App.open() catch {
+            lib.Pass {} => {
+                std.sys.Stdio.eprintln("bliggity: not inside a git repository")
+                return 1
+            }
+        }
+        run_tui(mut app)
+    }
+}

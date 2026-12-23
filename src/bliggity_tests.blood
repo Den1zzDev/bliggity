@@ -1,0 +1,260 @@
+/// Unit, integration (real Git repo via maria-rcks/bit), PR JSON (via maria-rcks/bh),
+/// and headless pkg/tui tests for bliggity.
+namespace bliggity
+
+test "model sort and author helpers" {
+    let files: Vec<FileStatus> = [
+        FileStatus { path: "z.txt", tracked: false, has_unstaged: true },
+        FileStatus { path: "b.txt", tracked: true, has_staged: true },
+        FileStatus { path: "a.txt", tracked: true, has_unstaged: true },
+    ]
+    sort_files(mut files, .Name)
+    assert files[0].path == "a.txt"
+    assert files[1].path == "b.txt"
+    assert files[2].path == "z.txt"
+
+    sort_files(mut files, .Status)
+    assert files[0].path == "b.txt"
+    assert files[1].path == "a.txt"
+    assert files[2].path == "z.txt"
+
+    assert author_initials("Simone Arpe") == "SA"
+    assert author_initials("maria") == "M"
+    assert author_initials("") == "??"
+    let c1 = author_color_index("Alice")
+    let c2 = author_color_index("Alice")
+    assert c1 == c2
+}
+
+test "textmatch helpers" {
+    assert contains_icase("Hello Blood World", "blood")
+    assert !contains_icase("Hello", "xyz")
+    assert fuzzy_match("src/model.blood", "smbl")
+    assert !fuzzy_match("abc", "cba")
+    assert base64_encode(b"bliggity") == "YmxpZ2dpdHk="
+    assert format_timestamp_utc(0) == "1970-01-01 00:00"
+    assert format_relative_age(1000, 940) == "1m"
+    assert format_relative_age(1000, 1000) == "now"
+}
+
+test "config ini parser" {
+    let cfg = Config.default()
+    cfg.apply_ini("""
+# comment
+file_sort = status
+branch_sort = alphabetical
+log_order = topo
+commit_graph = focused
+commit_summary_limit = 72
+commit_body_guide = 100
+soft_wrap = true
+color.selected_bg = 42
+command.x = "echo hi"
+""")
+    assert cfg.file_sort is .Status
+    assert cfg.branch_sort is .Alphabetical
+    assert cfg.log_order is .Topo
+    assert cfg.commit_graph is .Focused
+    assert cfg.commit_summary_limit == 72
+    assert cfg.commit_body_guide == 100
+    assert cfg.soft_wrap
+    assert cfg.palette.selected_bg == 42
+    assert cfg.custom_commands.len() == 1
+    assert cfg.custom_commands[0].key == "x"
+    assert cfg.custom_commands[0].command == "echo hi"
+}
+
+test "donut fills plausible frame and handles empty grid" {
+    let empty_d: Vec<f64> = []
+    let empty_o: Vec<u8> = []
+    render_donut(0, 0, 0, mut empty_d, mut empty_o)
+
+    let lines = donut_lines(0, 40, 20)
+    assert lines.len() == 20
+    let lit: u64 = 0
+    for l in lines {
+        let bs: [u8] = l
+        for b in bs {
+            if b != ' ' { lit += 1 }
+        }
+    }
+    assert lit > 20
+    assert lit < 800
+}
+
+test "diff_bytes_in_process uses maria-rcks/bit xdiff" {
+    let old_b = b"alpha\nbeta\ngamma\ndelta\n"
+    let new_b = b"alpha\nBETA\ngamma\ndelta\nepsilon\n"
+    let d = diff_bytes_in_process("sample.txt", old_b, new_b, 3)
+    assert d.hunks.len() == 1
+    assert d.added_count == 2
+    assert d.removed_count == 1
+    let patch = build_hunk_patch(d, 0)
+    assert patch is .Some(p) && p.contains("@@ ") && p.contains("+BETA")
+}
+
+test "parse_unified_diff and line patch" {
+    let raw = """
+diff --git a/foo.txt b/foo.txt
+--- a/foo.txt
++++ b/foo.txt
+@@ -1,3 +1,3 @@
+ keep
+-old1
++new1
+ keep2
+"""
+    let d = parse_unified_diff(raw)
+    assert d.hunks.len() == 1
+    assert d.added_count == 1
+    assert d.removed_count == 1
+    let line_p = build_line_patch(d, 5, false)
+    assert line_p is .Some(p) && p.contains("-old1")
+}
+
+test "worddiff highlights changed token" {
+    let wd = compute_word_diff("let count = 10;", "let count = 20;")
+    let saw_rem = false
+    let saw_add = false
+    for s in wd.old_spans { if s.kind is .Removed { saw_rem = true } }
+    for s in wd.new_spans { if s.kind is .Added { saw_add = true } }
+    assert saw_rem
+    assert saw_add
+}
+
+test "sidebyside aligns changed lines" {
+    let d = diff_bytes_in_process("a.blood", b"one\ntwo\nthree\n", b"one\nTWO\nthree\nfour\n", 3)
+    let rows = build_side_by_side(d)
+    let saw_changed = false
+    let saw_added = false
+    for r in rows {
+        if r.kind is .Changed { saw_changed = true }
+        if r.kind is .Added { saw_added = true }
+    }
+    assert saw_changed
+    assert saw_added
+}
+
+test "filetree collapses directories" {
+    let files: Vec<FileStatus> = [
+        FileStatus { path: "src/a.blood", has_unstaged: true },
+        FileStatus { path: "src/b.blood", has_staged: true },
+        FileStatus { path: "README.md", has_unstaged: true },
+    ]
+    let open = build_file_tree(files, Set.new())
+    assert open.len() == 4
+    let col: Set<str> = Set.new()
+    col.insert("src")
+    let closed = build_file_tree(files, col)
+    assert closed.len() == 2
+}
+
+test "graphlanes marks HEAD hollow" {
+    let commits: Vec<Commit> = [
+        Commit { hash: "aaa", short_hash: "aaa", parents: ["bbb"], subject: "head", author: "A", date: "", is_head: true, author_color: 33 },
+        Commit { hash: "bbb", short_hash: "bbb", parents: [], subject: "init", author: "A", date: "", is_head: false, author_color: 33 },
+    ]
+    let rows = compute_graph_lanes(commits)
+    assert rows.len() == 2
+    assert rows[0].text.contains("○")
+    assert rows[1].text.contains("●")
+}
+
+test "prstatus parses JSON via maria-rcks/bh" {
+    let raw: str = """
+[
+  {"number": 42, "title": "Fast TUI", "headRefName": "feat/tui", "state": "OPEN", "isDraft": false, "url": "https://example/42"},
+  {"number": 43, "title": "WIP", "headRefName": "wip/test", "state": "OPEN", "isDraft": true, "url": "https://example/43"},
+  {"number": 44, "title": "Shipped", "headRefName": "done", "state": "MERGED", "isDraft": false, "url": "https://example/44"}
+]
+"""
+    let prs = parse_pr_list_json(raw)
+    assert prs.len() == 3
+    assert prs[0].number == 42
+    assert prs[0].state is .Open
+    assert prs[1].state is .Draft
+    assert prs[2].state is .Merged
+    assert find_pr_for_branch(prs, "feat/tui") is .Some(p) && p.number == 42
+    assert parse_pr_list_json(b"{not valid").len() == 0
+}
+
+test "in-process snapshot reads real git repo via maria-rcks/bit" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-git-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$dir/hello.txt", "hello world\n")?
+        let _ = run_git(dir, ["add", "hello.txt"], mut log)
+        let _ = run_git(dir, ["commit", "-m", "initial commit"], mut log)
+        std.sys.write_text("$dir/hello.txt", "hello blood\n")?
+        std.sys.write_text("$dir/new.txt", "brand new\n")?
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(dir)
+        defer {
+            if !prev.is_empty() {
+                let _ = change_dir(prev)
+            }
+        }
+
+        let snap = load_snapshot_in_process(50)?
+        assert snap.summary.branch == "main"
+        assert snap.commits.len() == 1
+        assert snap.commits[0].subject == "initial commit"
+        assert snap.files.len() == 2
+        assert snap.summary.unstaged_count == 1
+        assert snap.summary.untracked_count == 1
+
+        let fd = load_file_diff_in_process("hello.txt", false, false, 3)
+        assert fd.added_count == 1
+        assert fd.removed_count == 1
+        let cd = load_commit_diff_in_process(snap.commits[0].hash, 3)
+        assert cd.added_count == 1
+    }
+}
+
+test "headless tui renders all panels and modals" {
+    let app = App.empty_for_test()
+    app.files.push(FileStatus { path: "src/main.blood", index_code: ' ', worktree_code: 'M', has_unstaged: true })
+    app.branches.push(Branch { name: "main", current: true, ahead: 1 })
+    app.commits.push(Commit { hash: "abc1234", short_hash: "abc1234", subject: "Initial Blood port", author: "Maria", date: "", is_head: true, author_color: 39 })
+    app.prs.push(PrInfo { number: 7, title: "Bliggity", branch: "main", state: .Open })
+    app.current_diff = diff_bytes_in_process("src/main.blood", b"old line\n", b"new line\n", 3)
+    app.rebuild_derived()
+
+    let ta = tui.TestApp.new<AppMsg>(120, 34)
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Files (1)")
+    assert ta.contains("src/main.blood")
+    assert ta.contains("#7:OPEN")
+    assert ta.contains("Initial Blood port")
+    assert ta.contains("+new line")
+
+    app.focus = .Status
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("maria-rcks/bit")
+
+    app.modal = .CommandLog
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("0 git subprocesses spawned!")
+
+    app.modal = .Commit
+    app.commit_summary = "feat: ship bliggity"
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Summary (19/50)")
+}

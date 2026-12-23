@@ -1,0 +1,1040 @@
+/// Application state, navigation, modals, and action handlers for bliggity.
+namespace bliggity
+
+@derive(Copy, Eq, Show)
+pub enum Modal {
+    None
+    Help
+    CommandLog
+    RecentRepos
+    Commit
+    NewBranch
+    ConfirmDiscard
+    ConfirmDeleteBranch
+    ConfirmDropStash
+    ConfirmForcePush
+    ResetMenu
+    StashMenu
+    RebasePlan
+    ConflictMenu
+}
+
+@derive(Copy, Eq, Show)
+pub enum AppMsg {
+    Noop
+    Quit
+    FocusStatus
+    FocusFiles
+    FocusBranches
+    FocusCommits
+    FocusStash
+    FocusMain
+}
+
+pub struct App {
+    pub summary: RepoSummary = RepoSummary {}
+    pub files: Vec<FileStatus> = []
+    pub branches: Vec<Branch> = []
+    pub remotes: Vec<Remote> = []
+    pub tags: Vec<Tag> = []
+    pub commits: Vec<Commit> = []
+    pub stashes: Vec<StashEntry> = []
+    pub prs: Vec<PrInfo> = []
+    pub recent_repos: Vec<RecentRepo> = []
+    pub config: Config = Config {}
+    pub command_log: Vec<CommandLogEntry> = []
+
+    // Derived view data
+    pub current_diff: ParsedDiff = ParsedDiff {}
+    pub sbs_rows: Vec<SbsRow> = []
+    pub graph_rows: Vec<GraphRow> = []
+    pub file_tree: Vec<TreeRow> = []
+    pub collapsed_dirs: Set<str> = Set.new()
+
+    // Focus & panel modes
+    pub focus: Focus = .Files
+    pub prev_focus: Focus = .Files
+    pub branch_tab: BranchTab = .Local
+    pub file_filter: FileFilter = .All
+    pub filter_active: bool = false
+    pub filter_query: str = ""
+
+    // Selections & scroll offsets
+    pub file_sel: u64 = 0
+    pub branch_sel: u64 = 0
+    pub remote_sel: u64 = 0
+    pub tag_sel: u64 = 0
+    pub commit_sel: u64 = 0
+    pub stash_sel: u64 = 0
+    pub diff_scroll: u64 = 0
+    pub staging_cursor: u64 = 0
+    pub range_anchor: Option<u64> = .None
+
+    // View toggles
+    pub fullscreen_diff: bool = false
+    pub side_by_side: bool = false
+    pub soft_wrap: bool = false
+    pub staging_mode: bool = false
+    pub staging_staged: bool = false
+    pub graph_viewer_open: bool = false
+    pub graph_viewer_all: bool = false
+    pub graph_viewer_lines: Vec<str> = []
+    pub graph_viewer_scroll: u64 = 0
+    pub marked_ref: Option<str> = .None
+
+    // Modals
+    pub modal: Modal = .None
+    pub modal_scroll: u64 = 0
+    pub modal_cursor: u64 = 0
+    pub help_query: str = ""
+    pub commit_summary: str = ""
+    pub commit_body: str = ""
+    pub commit_focus_body: bool = false
+    pub commit_amend: bool = false
+    pub input_text: str = ""
+    pub confirm_target: str = ""
+    pub confirm_flag: bool = false
+    pub rebase_items: Vec<RebasePlanItem> = []
+    pub rebase_base_hash: str = ""
+    pub rebase_cursor: u64 = 0
+
+    // Toast, OSC 52 clipboard queue, and animation
+    pub toast: str = ""
+    pub toast_is_error: bool = false
+    pub pending_osc52: str = ""
+    pub donut_frame: u64 = 0
+    pub quit: bool = false
+}
+
+/// Initializes `App` completely in-process via `maria-rcks/bit` (`0` git subprocesses!).
+pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { lib.Pass } {
+    let app = App {}
+    let snap = load_snapshot_in_process(120)?
+    app.apply_snapshot(move snap)
+    app.config = Config.load(app.summary.git_dir, app.summary.root)
+    app.soft_wrap = app.config.soft_wrap
+    sort_files(mut app.files, app.config.file_sort)
+    app.rebuild_derived()
+    app.refresh_diff()
+    if app.files.len() == 0 && app.commits.len() > 0 {
+        app.focus = .Commits
+    }
+    app.recent_repos = load_recent_repos()
+    record_recent_repo(app.summary.root)
+    if app.config.legacy_config_warning {
+        app.set_toast("Ignoring .ziggity.ini in tree; move to .git/ziggity.ini", true)
+    }
+    app
+}
+
+/// Builds a synthetic `App` for headless unit/TUI tests without touching disk.
+pub fn App.empty_for_test() -> App {
+    App {
+        summary: RepoSummary { name: "demo", root: "/tmp/demo", branch: "main", head_short: "abc1234", upstream: .Some("origin/main"), ahead: 1, behind: 0, engine: "bit" },
+        focus: .Files,
+    }
+}
+
+pub fn App.apply_snapshot(mut app: App, move snap: RepoSnapshot) {
+    app.summary = snap.summary
+    app.files = snap.files
+    app.branches = snap.branches
+    app.remotes = snap.remotes
+    app.tags = snap.tags
+    app.commits = snap.commits
+    app.stashes = snap.stashes
+    if !snap.last_error.is_empty() {
+        app.set_toast(snap.last_error, true)
+    }
+    app.clamp_selections()
+}
+
+pub fn App.refresh(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let snap = load_snapshot_in_process(120) catch {
+        lib.Pass {} => {
+            app.set_toast("Failed to refresh repository", true)
+            return
+        }
+    }
+    app.apply_snapshot(move snap)
+    sort_files(mut app.files, app.config.file_sort)
+    app.rebuild_derived()
+    app.refresh_diff()
+}
+
+pub fn App.rebuild_derived(mut app: App) {
+    let vis = app.visible_files()
+    app.file_tree = build_file_tree(vis, app.collapsed_dirs)
+    app.graph_rows = compute_graph_lanes(app.commits)
+    app.clamp_selections()
+}
+
+pub fn App.visible_files(app: App) -> Vec<FileStatus> {
+    let out: Vec<FileStatus> = []
+    for f in app.files {
+        if !app.file_filter.matches(f) { continue }
+        if !app.filter_query.is_empty() && !contains_icase(f.path, app.filter_query) && !fuzzy_match(f.path, app.filter_query) {
+            continue
+        }
+        out.push(f.clone())
+    }
+    out
+}
+
+pub fn App.clamp_selections(mut app: App) {
+    let nf = app.visible_files().len()
+    if nf == 0 { app.file_sel = 0 } else if app.file_sel >= nf { app.file_sel = nf - 1 }
+    if app.branches.len() == 0 { app.branch_sel = 0 } else if app.branch_sel >= app.branches.len() { app.branch_sel = app.branches.len() - 1 }
+    if app.remotes.len() == 0 { app.remote_sel = 0 } else if app.remote_sel >= app.remotes.len() { app.remote_sel = app.remotes.len() - 1 }
+    if app.tags.len() == 0 { app.tag_sel = 0 } else if app.tag_sel >= app.tags.len() { app.tag_sel = app.tags.len() - 1 }
+    if app.commits.len() == 0 { app.commit_sel = 0 } else if app.commit_sel >= app.commits.len() { app.commit_sel = app.commits.len() - 1 }
+    if app.stashes.len() == 0 { app.stash_sel = 0 } else if app.stash_sel >= app.stashes.len() { app.stash_sel = app.stashes.len() - 1 }
+}
+
+pub fn App.set_toast(mut app: App, msg: str, is_error: bool) {
+    app.toast = msg.clone()
+    app.toast_is_error = is_error
+}
+
+/// Refreshes the main preview diff 100% in-process via `maria-rcks/bit`!
+pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    app.diff_scroll = 0
+    app.staging_cursor = 0
+    let d: ParsedDiff = match app.focus {
+        .Files => {
+            let vis = app.visible_files()
+            if app.file_sel < vis.len() {
+                let f = vis[app.file_sel]
+                let use_staged = if app.staging_mode { app.staging_staged } else { f.has_staged && !f.has_unstaged }
+                load_file_diff_in_process(f.path, use_staged, !f.tracked, 3)
+            } else {
+                ParsedDiff {}
+            }
+        }
+        .Commits => {
+            if app.commit_sel < app.commits.len() {
+                load_commit_diff_in_process(app.commits[app.commit_sel].hash, 3)
+            } else {
+                ParsedDiff {}
+            }
+        }
+        .Branches => {
+            match app.branch_tab {
+                .Local => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        load_commit_diff_in_process(b.oid, 3)
+                    } else { ParsedDiff {} }
+                }
+                .Tags => {
+                    if app.tag_sel < app.tags.len() {
+                        let t = app.tags[app.tag_sel]
+                        load_commit_diff_in_process(t.oid, 3)
+                    } else { ParsedDiff {} }
+                }
+                .Remotes => ParsedDiff {},
+            }
+        }
+        .Stash => {
+            if app.stash_sel < app.stashes.len() {
+                let st = app.stashes[app.stash_sel]
+                if !st.hash.is_empty() {
+                    load_commit_diff_in_process(st.hash, 3)
+                } else { ParsedDiff {} }
+            } else { ParsedDiff {} }
+        }
+        _ => app.current_diff,
+    }
+    app.current_diff = d
+    if app.side_by_side {
+        app.sbs_rows = build_side_by_side(app.current_diff)
+    }
+}
+
+/// Handles a decoded terminal event and returns true if the UI needs redrawing.
+pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match ev {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return false }
+            app.handle_key(code, mods)
+            true
+        }
+        .Mouse { kind, row, .. } => {
+            if kind == terminal.MOUSE_SCROLL_UP {
+                app.move_selection(-2)
+                true
+            } else if kind == terminal.MOUSE_SCROLL_DOWN {
+                app.move_selection(2)
+                true
+            } else {
+                let _ = row
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+
+    // Ctrl+C always quits immediately
+    if ctrl && (code == 'c' || code == 'C') {
+        app.quit = true
+        return
+    }
+
+    // Active modal takes priority
+    if !(app.modal is .None) {
+        app.handle_modal_key(code, mods)
+        return
+    }
+
+    // Live file filter input mode
+    if app.filter_active {
+        if code == terminal.KEY_ESCAPE || code == terminal.KEY_ENTER {
+            app.filter_active = false
+            app.rebuild_derived()
+            app.refresh_diff()
+            return
+        }
+        if code == terminal.KEY_BACKSPACE {
+            pop_char(mut app.filter_query)
+            app.rebuild_derived()
+            return
+        }
+        if !ctrl && code >= 32 && code < 127 {
+            app.filter_query.push(char_str(code))
+            app.rebuild_derived()
+        }
+        return
+    }
+
+    // Fullscreen commit graph viewer
+    if app.graph_viewer_open {
+        match code {
+        k if k == terminal.KEY_ESCAPE => app.graph_viewer_open = false,
+        'q' => app.graph_viewer_open = false,
+        'j' => app.graph_viewer_scroll += 1,
+        k if k == terminal.KEY_DOWN => app.graph_viewer_scroll += 1,
+        'k' => { if app.graph_viewer_scroll > 0 { app.graph_viewer_scroll -= 1 } }
+        k if k == terminal.KEY_UP => { if app.graph_viewer_scroll > 0 { app.graph_viewer_scroll -= 1 } }
+            'a' => {
+                app.graph_viewer_all = !app.graph_viewer_all
+                app.open_graph_viewer()
+            }
+            '@' => app.graph_viewer_scroll = 0,
+            _ => (),
+        }
+        return
+    }
+
+    // Ctrl shortcuts (global)
+    if ctrl {
+        match code {
+            'l' => app.open_graph_viewer(),
+            'w' => {
+                app.soft_wrap = !app.soft_wrap
+                app.set_toast(if app.soft_wrap { "Soft wrap: on" } else { "Soft wrap: off" }, false)
+            }
+            'z' => app.undo_last(),
+            'r' => {
+                app.recent_repos = load_recent_repos()
+                app.modal_cursor = 0
+                app.modal = .RecentRepos
+            }
+            _ => (),
+        }
+        return
+    }
+
+    // Staging view (hunk/line granularity)
+    if app.staging_mode {
+        app.handle_staging_key(code)
+        return
+    }
+
+    // Global single-key bindings
+    match code {
+        'q' => { app.quit = true; return }
+        '?' => { app.help_query = ""; app.modal_scroll = 0; app.modal = .Help; return }
+        '@' => { app.modal_scroll = 0; app.modal = .CommandLog; return }
+        'R' => { app.refresh(); app.set_toast("Refreshed via bit", false); return }
+        '1' => { app.focus = .Status; return }
+        '2' => {
+            if app.focus is .Files { app.file_filter = app.file_filter.next(); app.rebuild_derived(); app.refresh_diff() }
+            else { app.focus = .Files; app.refresh_diff() }
+            return
+        }
+        '3' => {
+            if app.focus is .Branches { app.branch_tab = app.branch_tab.next(); app.refresh_diff() }
+            else { app.focus = .Branches; app.refresh_diff() }
+            return
+        }
+        '4' => { app.focus = .Commits; app.refresh_diff(); return }
+        '5' => { app.focus = .Stash; app.refresh_diff(); return }
+        k if k == terminal.KEY_TAB => {
+            if app.focus is .Main { app.focus = app.prev_focus }
+            else { app.prev_focus = app.focus; app.focus = .Main }
+            return
+        }
+        'z' => { app.fullscreen_diff = !app.fullscreen_diff; return }
+        '|' => {
+            app.side_by_side = !app.side_by_side
+            if app.side_by_side { app.sbs_rows = build_side_by_side(app.current_diff) }
+            return
+        }
+        'j' => { app.move_selection(1); return }
+        k if k == terminal.KEY_DOWN => { app.move_selection(1); return }
+        'k' => { app.move_selection(-1); return }
+        k if k == terminal.KEY_UP => { app.move_selection(-1); return }
+        'h' => { app.cycle_side(-1); return }
+        k if k == terminal.KEY_LEFT => { app.cycle_side(-1); return }
+        'l' => { app.cycle_side(1); return }
+        k if k == terminal.KEY_RIGHT => { app.cycle_side(1); return }
+        '[' => { app.switch_tab(-1); return }
+        ']' => { app.switch_tab(1); return }
+        'f' => { app.do_fetch(); return }
+        'p' => { app.do_pull(); return }
+        'P' => { app.do_push(false); return }
+        'y' => { app.yank_current(); return }
+        k if k == terminal.KEY_ESCAPE => {
+            if app.side_by_side { app.side_by_side = false }
+            else if app.fullscreen_diff { app.fullscreen_diff = false }
+            else if !app.filter_query.is_empty() { app.filter_query = ""; app.rebuild_derived() }
+            else if app.focus is .Main { app.focus = app.prev_focus }
+            return
+        }
+        _ => (),
+    }
+
+    // Panel-specific keys
+    match app.focus {
+        .Files => app.handle_files_key(code),
+        .Branches => app.handle_branches_key(code),
+        .Commits => app.handle_commits_key(code),
+        .Stash => app.handle_stash_key(code),
+        .Main => {
+            if code == 'J' { app.jump_hunk(1) }
+            else if code == 'K' { app.jump_hunk(-1) }
+        }
+        .Status => {
+            if code == 'R' { app.refresh() }
+        }
+    }
+}
+
+priv fn App.handle_files_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let vis = app.visible_files()
+    match code {
+        ' ' => {
+            if app.file_sel < vis.len() {
+                let f = vis[app.file_sel]
+                let ok = if f.has_unstaged || !f.tracked {
+                    let (rc, _, err) = run_git(app.summary.root, ["add", "--", f.path.clone()], mut app.command_log)
+                    if rc != 0 { app.set_toast(err.trim().clone(), true); false } else { true }
+                } else {
+                    let (rc, _, err) = run_git(app.summary.root, ["restore", "--staged", "--", f.path.clone()], mut app.command_log)
+                    if rc != 0 { app.set_toast(err.trim().clone(), true); false } else { true }
+                }
+                if ok { app.refresh() }
+            }
+        }
+        'a' => {
+            let (rc, _, err) = run_git(app.summary.root, ["add", "-A"], mut app.command_log)
+            if rc == 0 { app.set_toast("Staged all changes", false); app.refresh() }
+            else { app.set_toast(err.trim().clone(), true) }
+        }
+        'd' => {
+            if app.file_sel < vis.len() {
+                let f = vis[app.file_sel]
+                app.confirm_target = f.path.clone()
+                app.confirm_flag = !f.tracked
+                app.modal = .ConfirmDiscard
+            }
+        }
+        'c' => {
+            app.commit_summary = ""
+            app.commit_body = ""
+            app.commit_focus_body = false
+            app.commit_amend = false
+            app.modal = .Commit
+        }
+        'A' => {
+            app.commit_summary = if app.commits.len() > 0 { app.commits[0].subject.clone() } else { "" }
+            app.commit_body = ""
+            app.commit_focus_body = false
+            app.commit_amend = true
+            app.modal = .Commit
+        }
+        '/' => app.filter_active = true,
+        '`' => {
+            app.config.show_file_tree = !app.config.show_file_tree
+            app.rebuild_derived()
+        }
+        'm' => {
+            if app.file_sel < vis.len() && vis[app.file_sel].conflict {
+                app.confirm_target = vis[app.file_sel].path.clone()
+                app.modal_cursor = 0
+                app.modal = .ConflictMenu
+            }
+        }
+        k if k == terminal.KEY_ENTER => {
+            if app.file_sel < vis.len() {
+                let f = vis[app.file_sel]
+                app.staging_mode = true
+                app.staging_staged = f.has_staged && !f.has_unstaged
+                app.staging_cursor = 0
+                app.refresh_diff()
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let n = app.current_diff.lines.len()
+    match code {
+        k if k == terminal.KEY_ESCAPE => { app.staging_mode = false; app.refresh_diff() }
+        'q' => { app.staging_mode = false; app.refresh_diff() }
+        'j' => { if n > 0 && app.staging_cursor + 1 < n { app.staging_cursor += 1 } }
+        k if k == terminal.KEY_DOWN => { if n > 0 && app.staging_cursor + 1 < n { app.staging_cursor += 1 } }
+        'k' => { if app.staging_cursor > 0 { app.staging_cursor -= 1 } }
+        k if k == terminal.KEY_UP => { if app.staging_cursor > 0 { app.staging_cursor -= 1 } }
+        'J' => app.jump_hunk(1),
+        'K' => app.jump_hunk(-1),
+        '[' => { app.staging_staged = false; app.refresh_diff() }
+        ']' => { app.staging_staged = true; app.refresh_diff() }
+        '\\' => { app.staging_staged = !app.staging_staged; app.refresh_diff() }
+        ' ' => app.apply_staging_selection(false),
+        'd' => app.apply_staging_selection(true),
+        _ => (),
+    }
+}
+
+priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if app.staging_cursor >= app.current_diff.lines.len() { return }
+    let ln = app.current_diff.lines[app.staging_cursor]
+    let patch_opt: Option<str> = match ln.kind {
+        .HunkHeader => match ln.hunk_index {
+            .Some(hi) => build_hunk_patch(app.current_diff, hi),
+            .None => .None,
+        }
+        .Added => build_line_patch(app.current_diff, app.staging_cursor, app.staging_staged || discard),
+        .Removed => build_line_patch(app.current_diff, app.staging_cursor, app.staging_staged || discard),
+        _ => .None,
+    }
+    let .Some(patch) = patch_opt else {
+        app.set_toast("Move cursor onto a @@ hunk header or +/- line", false)
+        return
+    }
+    let cached = !discard || app.staging_staged
+    let reverse = app.staging_staged || discard
+    let (ok, err) = apply_patch(app.summary.root, patch, cached, reverse, mut app.command_log)
+    if ok {
+        app.set_toast(if discard { "Discarded selection" } else if app.staging_staged { "Unstaged selection" } else { "Staged selection" }, false)
+        app.refresh()
+    } else {
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.handle_branches_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if !(app.branch_tab is .Local) { return }
+    match code {
+        ' ' => {
+            if app.branch_sel < app.branches.len() {
+                let b = app.branches[app.branch_sel]
+                let (rc, _, err) = run_git(app.summary.root, ["checkout", b.name.clone()], mut app.command_log)
+                if rc == 0 { app.set_toast("Checked out ${b.name}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true) }
+            }
+        }
+        k if k == terminal.KEY_ENTER => { app.refresh_diff() }
+        'n' => { app.input_text = ""; app.modal = .NewBranch }
+        'd' => {
+            if app.branch_sel < app.branches.len() {
+                let b = app.branches[app.branch_sel]
+                if b.current { app.set_toast("Cannot delete checked-out branch", true); return }
+                app.confirm_target = b.name.clone()
+                app.modal = .ConfirmDeleteBranch
+            }
+        }
+        'M' => {
+            if app.branch_sel < app.branches.len() {
+                let b = app.branches[app.branch_sel]
+                let (rc, _, err) = run_git(app.summary.root, ["merge", b.name.clone()], mut app.command_log)
+                if rc == 0 { app.set_toast("Merged ${b.name}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true); app.refresh() }
+            }
+        }
+        'r' => {
+            if app.branch_sel < app.branches.len() {
+                let b = app.branches[app.branch_sel]
+                let (rc, _, err) = run_git(app.summary.root, ["rebase", b.name.clone()], mut app.command_log)
+                if rc == 0 { app.set_toast("Rebased onto ${b.name}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true); app.refresh() }
+            }
+        }
+        's' => {
+            app.config.branch_sort = if app.config.branch_sort is .Date { .Alphabetical } else { .Date }
+            if app.config.branch_sort is .Alphabetical {
+                app.branches.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+            } else {
+                app.branches.sort_by { a, b => std.Ord.cmp(b.timestamp, a.timestamp) }
+            }
+            app.set_toast(if app.config.branch_sort is .Date { "Sort: date" } else { "Sort: name" }, false)
+        }
+        'W' => {
+            if app.branch_sel < app.branches.len() {
+                let b = app.branches[app.branch_sel]
+                app.marked_ref = if app.marked_ref is .Some(m) && m.eq(b.name) { .None } else { .Some(b.name.clone()) }
+                app.set_toast(match app.marked_ref { .Some(m) => "Marked $m for diff", .None => "Cleared diff mark" }, false)
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn App.handle_commits_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if app.commit_sel >= app.commits.len() { return }
+    let c = app.commits[app.commit_sel]
+    match code {
+        k if k == terminal.KEY_ENTER => app.refresh_diff(),
+        'g' => { app.confirm_target = c.hash.clone(); app.modal_cursor = 0; app.modal = .ResetMenu }
+        't' => {
+            let (rc, _, err) = run_git(app.summary.root, ["revert", "--no-edit", c.hash.clone()], mut app.command_log)
+            if rc == 0 { app.set_toast("Reverted ${c.short_hash}", false); app.refresh() }
+            else { app.set_toast(err.trim().clone(), true) }
+        }
+        'c' => {
+            let (rc, _, err) = run_git(app.summary.root, ["cherry-pick", c.hash.clone()], mut app.command_log)
+            if rc == 0 { app.set_toast("Cherry-picked ${c.short_hash}", false); app.refresh() }
+            else { app.set_toast(err.trim().clone(), true) }
+        }
+        'i' => {
+            app.open_rebase_plan()
+        }
+        _ => (),
+    }
+}
+
+priv fn App.handle_stash_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    match code {
+        's' => { app.modal_cursor = 0; app.modal = .StashMenu }
+        ' ' => {
+            if app.stash_sel < app.stashes.len() {
+                let s = app.stashes[app.stash_sel]
+                let (rc, _, err) = run_git(app.summary.root, ["stash", "apply", s.name.clone()], mut app.command_log)
+                if rc == 0 { app.set_toast("Applied ${s.name}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true) }
+            }
+        }
+        'g' => {
+            if app.stash_sel < app.stashes.len() {
+                let s = app.stashes[app.stash_sel]
+                let (rc, _, err) = run_git(app.summary.root, ["stash", "pop", s.name.clone()], mut app.command_log)
+                if rc == 0 { app.set_toast("Popped ${s.name}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true) }
+            }
+        }
+        'd' => {
+            if app.stash_sel < app.stashes.len() {
+                app.confirm_target = app.stashes[app.stash_sel].name.clone()
+                app.modal = .ConfirmDropStash
+            }
+        }
+        _ => (),
+    }
+}
+
+priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == terminal.KEY_ESCAPE {
+        app.modal = .None
+        return
+    }
+    match app.modal {
+        .Help => {
+            if code == 'q' || code == '?' { app.modal = .None }
+            else if code == 'j' || code == terminal.KEY_DOWN { app.modal_scroll += 1 }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_scroll > 0 { app.modal_scroll -= 1 } }
+            else if code == terminal.KEY_BACKSPACE { pop_char(mut app.help_query) }
+            else if !ctrl && code >= 32 && code < 127 && code != '/' { app.help_query.push(char_str(code)) }
+        }
+        .CommandLog => {
+            if code == 'q' || code == '@' { app.modal = .None }
+            else if code == 'j' || code == terminal.KEY_DOWN { app.modal_scroll += 1 }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_scroll > 0 { app.modal_scroll -= 1 } }
+        }
+        .RecentRepos => {
+            let n = app.recent_repos.len()
+            if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.modal_cursor + 1 < n { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER && app.modal_cursor < n {
+                let target = app.recent_repos[app.modal_cursor].path.clone()
+                if change_dir(target) {
+                    app.modal = .None
+                    app.refresh()
+                    app.set_toast("Switched to ${app.summary.name}", false)
+                } else {
+                    app.set_toast("Could not open $target", true)
+                }
+            }
+        }
+        .Commit => {
+            if code == terminal.KEY_TAB { app.commit_focus_body = !app.commit_focus_body }
+            else if code == terminal.KEY_ENTER && (!app.commit_focus_body || ctrl) {
+                app.execute_commit()
+            } else if code == terminal.KEY_BACKSPACE {
+                if app.commit_focus_body { pop_char(mut app.commit_body) } else { pop_char(mut app.commit_summary) }
+            } else if code == terminal.KEY_ENTER && app.commit_focus_body {
+                app.commit_body.push("\n")
+            } else if !ctrl && code >= 32 && code < 127 {
+                if app.commit_focus_body { app.commit_body.push(char_str(code)) } else { app.commit_summary.push(char_str(code)) }
+            }
+        }
+        .NewBranch => {
+            if code == terminal.KEY_ENTER {
+                let name = app.input_text.trim().clone()
+                if !name.is_empty() {
+                    let (rc, _, err) = run_git(app.summary.root, ["checkout", "-b", name.clone()], mut app.command_log)
+                    app.modal = .None
+                    if rc == 0 { app.set_toast("Created branch $name", false); app.refresh() }
+                    else { app.set_toast(err.trim().clone(), true) }
+                }
+            } else if code == terminal.KEY_BACKSPACE {
+                pop_char(mut app.input_text)
+            } else if !ctrl && code >= 32 && code < 127 {
+                app.input_text.push(char_str(code))
+            }
+        }
+        .ConfirmDiscard => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                let p = app.confirm_target.clone()
+                if app.confirm_flag {
+                    try {
+                        std.sys.Fs.remove("${app.summary.root}/$p")?
+                        app.set_toast("Removed untracked $p", false)
+                    } catch {
+                        std.sys.IoError { .. } => app.set_toast("Failed to remove $p", true),
+                    }
+                } else {
+                    let (rc, _, err) = run_git(app.summary.root, ["checkout", "--", p.clone()], mut app.command_log)
+                    if rc == 0 { app.set_toast("Discarded $p", false) } else { app.set_toast(err.trim().clone(), true) }
+                }
+                app.modal = .None
+                app.refresh()
+            } else if code == 'n' { app.modal = .None }
+        }
+        .ConfirmDeleteBranch => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                let b = app.confirm_target.clone()
+                let (rc, _, err) = run_git(app.summary.root, ["branch", "-D", b.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Deleted $b", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+            } else if code == 'n' { app.modal = .None }
+        }
+        .ConfirmDropStash => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                let s = app.confirm_target.clone()
+                let (rc, _, err) = run_git(app.summary.root, ["stash", "drop", s.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Dropped $s", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+            } else if code == 'n' { app.modal = .None }
+        }
+        .ConfirmForcePush => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                app.modal = .None
+                app.do_push(true)
+            } else if code == 'n' { app.modal = .None }
+        }
+        .ResetMenu => {
+            if code == 'j' || code == terminal.KEY_DOWN { if app.modal_cursor < 2 { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER {
+                let mode = if app.modal_cursor == 0 { "--soft" } else if app.modal_cursor == 1 { "--mixed" } else { "--hard" }
+                let (rc, _, err) = run_git(app.summary.root, ["reset", mode.clone(), app.confirm_target.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Reset $mode complete", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+            }
+        }
+        .StashMenu => {
+            if code == 'j' || code == terminal.KEY_DOWN { if app.modal_cursor < 2 { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER {
+                let args: Vec<str> = if app.modal_cursor == 0 {
+                    ["stash", "push"]
+                } else if app.modal_cursor == 1 {
+                    ["stash", "push", "--include-untracked"]
+                } else {
+                    ["stash", "push", "--keep-index"]
+                }
+                let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Stashed changes", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+            }
+        }
+        .ConflictMenu => {
+            if code == 'j' || code == terminal.KEY_DOWN { if app.modal_cursor < 2 { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER {
+                let p = app.confirm_target.clone()
+                if app.modal_cursor == 0 {
+                    let _ = run_git(app.summary.root, ["checkout", "--ours", "--", p.clone()], mut app.command_log)
+                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                    app.set_toast("Resolved $p with ours", false)
+                } else if app.modal_cursor == 1 {
+                    let _ = run_git(app.summary.root, ["checkout", "--theirs", "--", p.clone()], mut app.command_log)
+                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                    app.set_toast("Resolved $p with theirs", false)
+                } else {
+                    let _ = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                    app.set_toast("Marked $p resolved", false)
+                }
+                app.modal = .None
+                app.refresh()
+            }
+        }
+        .RebasePlan => {
+            let n = app.rebase_items.len()
+            if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.rebase_cursor + 1 < n { app.rebase_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.rebase_cursor > 0 { app.rebase_cursor -= 1 } }
+            else if app.rebase_cursor < n {
+                if code == 'p' { app.rebase_items[app.rebase_cursor].action = .Pick }
+                else if code == 'd' { app.rebase_items[app.rebase_cursor].action = .Drop }
+                else if code == 's' { app.rebase_items[app.rebase_cursor].action = .Squash }
+                else if code == 'f' { app.rebase_items[app.rebase_cursor].action = .Fixup }
+                else if code == 'r' { app.rebase_items[app.rebase_cursor].action = .Reword }
+                else if code == 'e' { app.rebase_items[app.rebase_cursor].action = .Edit }
+                else if code == terminal.KEY_ENTER {
+                    app.modal = .None
+                    app.set_toast("Rebase plan preview (${app.rebase_items.len()} commits; exec pending)", false)
+                }
+            }
+        }
+        .None => (),
+    }
+}
+
+priv fn App.execute_commit(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let summary = app.commit_summary.trim().clone()
+    if summary.is_empty() && !app.commit_amend {
+        app.set_toast("Commit summary cannot be empty", true)
+        return
+    }
+    let args: Vec<str> = ["commit"]
+    if app.commit_amend { args.push("--amend") }
+    if !summary.is_empty() {
+        args.push("-m")
+        args.push(summary)
+    }
+    if !app.commit_body.trim().is_empty() {
+        args.push("-m")
+        args.push(app.commit_body.trim().clone())
+    }
+    let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
+    app.modal = .None
+    if rc == 0 {
+        app.set_toast(if app.commit_amend { "Amended commit" } else { "Committed changes" }, false)
+        app.refresh()
+    } else {
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.open_rebase_plan(mut app: App) {
+    app.rebase_items = []
+    let count = std.num.min(app.commit_sel + 1, app.commits.len())
+    let i = count
+    while i > 0 {
+        i -= 1
+        let c = app.commits[i]
+        app.rebase_items.push(RebasePlanItem {
+            hash: c.hash.clone(),
+            short_hash: c.short_hash.clone(),
+            subject: c.subject.clone(),
+            action: .Pick,
+        })
+    }
+    app.rebase_base_hash = if app.commit_sel + 1 < app.commits.len() { app.commits[app.commit_sel + 1].hash.clone() } else { "--root" }
+    app.rebase_cursor = 0
+    app.modal = .RebasePlan
+}
+
+priv fn App.open_graph_viewer(mut app: App) needs { std.sys.Process } {
+    let args: Vec<str> = ["log", "--graph", "--oneline", "--decorate=short", app.config.log_order.graph_flag(), "-n", "200"]
+    if app.graph_viewer_all { args.push("--all") }
+    let (rc, out, err) = run_git(app.summary.root, args, mut app.command_log)
+    if rc == 0 {
+        app.graph_viewer_lines = out.lines()
+        app.graph_viewer_scroll = 0
+        app.graph_viewer_open = true
+    } else {
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.do_fetch(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let args: Vec<str> = ["fetch"]
+    if app.config.fetch_prune.arg() is .Some(flag) { args.push(flag) }
+    let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
+    if rc == 0 { app.set_toast("Fetched", false); app.refresh() } else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+}
+
+priv fn App.do_pull(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (rc, _, err) = run_git(app.summary.root, ["pull"], mut app.command_log)
+    if rc == 0 { app.set_toast("Pulled", false); app.refresh() } else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+}
+
+priv fn App.do_push(mut app: App, force_with_lease: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if force_with_lease {
+        let (rc, _, err) = run_git(app.summary.root, ["push", "--force-with-lease"], mut app.command_log)
+        if rc == 0 { app.set_toast("Force-pushed with lease", false); app.refresh() }
+        else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+        return
+    }
+    let (ok, rejected, err) = push_smart(app.summary.root, mut app.command_log)
+    if ok {
+        app.set_toast("Pushed", false)
+        app.refresh()
+    } else if rejected {
+        app.confirm_target = clip_text(err.trim().clone(), 70)
+        app.modal = .ConfirmForcePush
+    } else {
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.undo_last(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (rc, _, err) = run_git(app.summary.root, ["reset", "--soft", "HEAD@{1}"], mut app.command_log)
+    if rc == 0 { app.set_toast("Undid last HEAD move (changes kept staged)", false); app.refresh() }
+    else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+}
+
+priv fn App.yank_current(mut app: App) {
+    let text = match app.focus {
+        .Files => {
+            let vis = app.visible_files()
+            if app.file_sel < vis.len() { vis[app.file_sel].path.clone() } else { "" }
+        }
+        .Branches => {
+            if app.branch_sel < app.branches.len() { app.branches[app.branch_sel].name.clone() } else { "" }
+        }
+        .Commits => {
+            if app.commit_sel < app.commits.len() { app.commits[app.commit_sel].hash.clone() } else { "" }
+        }
+        .Stash => {
+            if app.stash_sel < app.stashes.len() { app.stashes[app.stash_sel].name.clone() } else { "" }
+        }
+        _ => app.summary.head_oid.clone(),
+    }
+    if !text.is_empty() {
+        let encoded = base64_encode(text)
+        app.pending_osc52 = "\u{1b}]52;c;$encoded\u{7}"
+        app.set_toast("Yanked (OSC 52): ${clip_text(text, 40)}", false)
+    }
+}
+
+priv fn App.jump_hunk(mut app: App, delta: i64) {
+    let hunks = app.current_diff.hunks
+    if hunks.len() == 0 { return }
+    let cur = if app.staging_mode { app.staging_cursor } else { app.diff_scroll }
+    let target = cur
+    if delta > 0 {
+        for h in hunks {
+            if h.first_line > cur { target = h.first_line; break }
+        }
+    } else {
+        let i = hunks.len()
+        while i > 0 {
+            i -= 1
+            if hunks[i].first_line < cur { target = hunks[i].first_line; break }
+        }
+    }
+    if app.staging_mode { app.staging_cursor = target } else { app.diff_scroll = target }
+}
+
+pub fn App.move_selection(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    match app.focus {
+        .Files => {
+            let n = app.visible_files().len()
+            let next = step_index(app.file_sel, n, delta)
+            if next != app.file_sel { app.file_sel = next; app.refresh_diff() }
+        }
+        .Branches => {
+            match app.branch_tab {
+                .Local => {
+                    let next = step_index(app.branch_sel, app.branches.len(), delta)
+                    if next != app.branch_sel { app.branch_sel = next; app.refresh_diff() }
+                }
+                .Remotes => { app.remote_sel = step_index(app.remote_sel, app.remotes.len(), delta) }
+                .Tags => {
+                    let next = step_index(app.tag_sel, app.tags.len(), delta)
+                    if next != app.tag_sel { app.tag_sel = next; app.refresh_diff() }
+                }
+            }
+        }
+        .Commits => {
+            let next = step_index(app.commit_sel, app.commits.len(), delta)
+            if next != app.commit_sel { app.commit_sel = next; app.refresh_diff() }
+        }
+        .Stash => {
+            let next = step_index(app.stash_sel, app.stashes.len(), delta)
+            if next != app.stash_sel { app.stash_sel = next; app.refresh_diff() }
+        }
+        .Main => {
+            let total = if app.side_by_side { app.sbs_rows.len() } else { app.current_diff.lines.len() }
+            app.diff_scroll = step_index(app.diff_scroll, total, delta)
+        }
+        .Status => (),
+    }
+}
+
+priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    let order: [Focus; 5] = [.Status, .Files, .Branches, .Commits, .Stash]
+    let cur: i64 = match app.focus {
+        .Status => 0,
+        .Files => 1,
+        .Branches => 2,
+        .Commits => 3,
+        .Stash => 4,
+        .Main => 1,
+    }
+    let next = (cur + delta + 5) % 5
+    app.focus = order[next.to_u64()]
+    app.refresh_diff()
+}
+
+priv fn App.switch_tab(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    match app.focus {
+        .Files => {
+            app.file_filter = if delta >= 0 { app.file_filter.next() } else { app.file_filter.prev() }
+            app.rebuild_derived()
+            app.refresh_diff()
+        }
+        .Branches => {
+            app.branch_tab = if delta >= 0 { app.branch_tab.next() } else { app.branch_tab.prev() }
+            app.refresh_diff()
+        }
+        _ => (),
+    }
+}
+
+priv fn step_index(cur: u64, len: u64, delta: i64) -> u64 {
+    if len == 0 { return 0 }
+    let v = cur.to_i64() + delta
+    if v < 0 { 0 } else if v >= len.to_i64() { len - 1 } else { v.to_u64() }
+}
+
+priv fn pop_char(mut s: str) {
+    if s.is_empty() { return }
+    let cut = s.floor_char_boundary(s.len() - 1)
+    s = s[0..cut].clone()
+}
+
+priv fn char_str(code: u32) -> str {
+    let b = std.bytes.Bytes.with_capacity(1)
+    b.push_byte(code.to_u8())
+    b.to_str() ?? ""
+}

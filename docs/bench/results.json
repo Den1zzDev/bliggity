@@ -1,0 +1,698 @@
+{
+  "repo": "/home/den1zz/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/8655859e-37fc-40d0-bb7b-c69095ce3ddb/scratch/refs/ziggity",
+  "window_seconds": 10.0,
+  "reps": 3,
+  "ziggity_version": "0.1.0",
+  "lazygit_version": "0.77.0",
+  "ziggity": {
+    "path": "/home/den1zz/.t3/scratch/2026-12-23-make-a-project-rewrite-https-80fac222/dist/bliggity",
+    "size_bytes": 1944304,
+    "libs": null,
+    "startup": {
+      "median_ms": 0.15366200022981502,
+      "min_ms": 0.10460599878570065,
+      "p90_ms": 0.2358410056331195,
+      "n": 30
+    },
+    "runs": [
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 3.11328125,
+        "rss_peak_mib": 4.94140625,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0,
+        "git_procs_window": 0,
+        "peak_parallel_git": 0,
+        "timeline": []
+      },
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 3.109375,
+        "rss_peak_mib": 5.12890625,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0,
+        "git_procs_window": 0,
+        "peak_parallel_git": 0,
+        "timeline": []
+      },
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 3.109375,
+        "rss_peak_mib": 7.40625,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0,
+        "git_procs_window": 0,
+        "peak_parallel_git": 0,
+        "timeline": []
+      }
+    ],
+    "agg": {
+      "rss_settled_mib": 3.109375,
+      "rss_peak_mib": 5.12890625,
+      "cpu_self_sec": 0.0,
+      "cpu_git_sec": 0,
+      "cpu_total_sec": 0,
+      "git_procs_window": 0,
+      "peak_parallel_git": 0,
+      "git_procs_to_load": 0,
+      "fetch_during_load": 0,
+      "fetch_offset_ms": [
+        null,
+        null,
+        null
+      ]
+    }
+  },
+  "lazygit": {
+    "path": "/home/den1zz/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/8655859e-37fc-40d0-bb7b-c69095ce3ddb/scratch/refs/ziggity/zig-out/bin/ziggity",
+    "size_bytes": 2464360,
+    "libs": null,
+    "startup": {
+      "median_ms": 0.2729010011535138,
+      "min_ms": 0.19459399482002482,
+      "p90_ms": 0.382436002837494,
+      "n": 30
+    },
+    "runs": [
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 9.421875,
+        "rss_peak_mib": 9.421875,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0.188062,
+        "git_procs_window": 38,
+        "peak_parallel_git": 8,
+        "timeline": [
+          {
+            "t_ms": 0.0,
+            "dur_ms": 4.1,
+            "cmd": "rev-parse --show-toplevel --absolute-git-dir"
+          },
+          {
+            "t_ms": 4.5,
+            "dur_ms": 0.6,
+            "cmd": "config --get status.showUntrackedFiles"
+          },
+          {
+            "t_ms": 5.5,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ config --get core.sshCommand"
+          },
+          {
+            "t_ms": 11.6,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ remote -v"
+          },
+          {
+            "t_ms": 11.6,
+            "dur_ms": 18.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ submodule status"
+          },
+          {
+            "t_ms": 11.7,
+            "dur_ms": 1.3,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log HEAD --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%D%x00%P%x00%s --no-show-signature -300"
+          },
+          {
+            "t_ms": 11.8,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ stash list --format=%gd%x00%H%x00%cr%x00%gs"
+          },
+          {
+            "t_ms": 12.0,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --remotes --format=%00%(refname:short)%00 --list"
+          },
+          {
+            "t_ms": 12.1,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log -g --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%gd%x00%gs --no-show-signature -300"
+          },
+          {
+            "t_ms": 12.2,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 12.4,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ worktree list --porcelain"
+          },
+          {
+            "t_ms": 12.5,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 12.8,
+            "dur_ms": 63.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 13.7,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list @{upstream}..HEAD"
+          },
+          {
+            "t_ms": 13.7,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 14.8,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 77.6,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 77.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ tag --sort=-creatordate --format=%(refname:short)%00%(contents:subject)"
+          },
+          {
+            "t_ms": 114.1,
+            "dur_ms": 0.7,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 115.3,
+            "dur_ms": 0.6,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 2012.0,
+            "dur_ms": 1.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 3053.0,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 3053.0,
+            "dur_ms": 691.0,
+            "cmd": "--no-optional-locks fetch --all --no-write-fetch-head"
+          },
+          {
+            "t_ms": 3097.9,
+            "dur_ms": 0.9,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 3099.6,
+            "dur_ms": 0.9,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 3744.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 3744.9,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 3746.1,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 3747.3,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 3748.9,
+            "dur_ms": 68.5,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 3818.0,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-parse HEAD"
+          },
+          {
+            "t_ms": 4013.8,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 6015.8,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 8016.8,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10018.3,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 10018.3,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10019.7,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 10021.3,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          }
+        ]
+      },
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 9.3984375,
+        "rss_peak_mib": 11.3125,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0.180354,
+        "git_procs_window": 38,
+        "peak_parallel_git": 7,
+        "timeline": [
+          {
+            "t_ms": 0.0,
+            "dur_ms": 0.6,
+            "cmd": "rev-parse --show-toplevel --absolute-git-dir"
+          },
+          {
+            "t_ms": 1.1,
+            "dur_ms": 0.6,
+            "cmd": "config --get status.showUntrackedFiles"
+          },
+          {
+            "t_ms": 2.0,
+            "dur_ms": 0.5,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ config --get core.sshCommand"
+          },
+          {
+            "t_ms": 4.2,
+            "dur_ms": 64.5,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 4.4,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 4.5,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log HEAD --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%D%x00%P%x00%s --no-show-signature -300"
+          },
+          {
+            "t_ms": 4.8,
+            "dur_ms": 1.3,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ stash list --format=%gd%x00%H%x00%cr%x00%gs"
+          },
+          {
+            "t_ms": 4.8,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --remotes --format=%00%(refname:short)%00 --list"
+          },
+          {
+            "t_ms": 4.9,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ remote -v"
+          },
+          {
+            "t_ms": 5.0,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ worktree list --porcelain"
+          },
+          {
+            "t_ms": 5.7,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 5.8,
+            "dur_ms": 13.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ submodule status"
+          },
+          {
+            "t_ms": 6.2,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log -g --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%gd%x00%gs --no-show-signature -300"
+          },
+          {
+            "t_ms": 6.8,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list @{upstream}..HEAD"
+          },
+          {
+            "t_ms": 7.6,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 9.1,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 69.7,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ tag --sort=-creatordate --format=%(refname:short)%00%(contents:subject)"
+          },
+          {
+            "t_ms": 69.8,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 90.5,
+            "dur_ms": 0.7,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 91.6,
+            "dur_ms": 0.6,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 2005.4,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 3046.3,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 3046.4,
+            "dur_ms": 596.8,
+            "cmd": "--no-optional-locks fetch --all --no-write-fetch-head"
+          },
+          {
+            "t_ms": 3068.5,
+            "dur_ms": 0.6,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 3069.8,
+            "dur_ms": 0.9,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 3645.3,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 3645.4,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 3647.0,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 3648.4,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 3649.7,
+            "dur_ms": 61.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 3711.7,
+            "dur_ms": 1.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-parse HEAD"
+          },
+          {
+            "t_ms": 4007.0,
+            "dur_ms": 1.1,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 6008.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 8010.3,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10012.1,
+            "dur_ms": 1.2,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 10012.1,
+            "dur_ms": 1.2,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10013.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 10015.3,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          }
+        ]
+      },
+      {
+        "ran_full_window": true,
+        "rss_settled_mib": 11.27734375,
+        "rss_peak_mib": 13.2421875,
+        "cpu_self_sec": 0.0,
+        "cpu_git_sec": 0.187414,
+        "git_procs_window": 38,
+        "peak_parallel_git": 7,
+        "timeline": [
+          {
+            "t_ms": 0.0,
+            "dur_ms": 0.6,
+            "cmd": "rev-parse --show-toplevel --absolute-git-dir"
+          },
+          {
+            "t_ms": 0.9,
+            "dur_ms": 0.5,
+            "cmd": "config --get status.showUntrackedFiles"
+          },
+          {
+            "t_ms": 1.7,
+            "dur_ms": 0.5,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ config --get core.sshCommand"
+          },
+          {
+            "t_ms": 4.7,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 4.7,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log HEAD --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%D%x00%P%x00%s --no-show-signature -300"
+          },
+          {
+            "t_ms": 5.0,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 5.0,
+            "dur_ms": 64.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 5.3,
+            "dur_ms": 10.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ submodule status"
+          },
+          {
+            "t_ms": 5.4,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ remote -v"
+          },
+          {
+            "t_ms": 5.6,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --remotes --format=%00%(refname:short)%00 --list"
+          },
+          {
+            "t_ms": 5.8,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ log -g --date=relative --pretty=format:%H%x00%h%x00%an%x00%cr%x00%gd%x00%gs --no-show-signature -300"
+          },
+          {
+            "t_ms": 5.8,
+            "dur_ms": 0.5,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ stash list --format=%gd%x00%H%x00%cr%x00%gs"
+          },
+          {
+            "t_ms": 6.0,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ worktree list --porcelain"
+          },
+          {
+            "t_ms": 6.2,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 6.8,
+            "dur_ms": 1.1,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list @{upstream}..HEAD"
+          },
+          {
+            "t_ms": 7.5,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 70.6,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ tag --sort=-creatordate --format=%(refname:short)%00%(contents:subject)"
+          },
+          {
+            "t_ms": 70.7,
+            "dur_ms": 0.6,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 95.7,
+            "dur_ms": 0.8,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 97.0,
+            "dur_ms": 0.7,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 2004.9,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 3045.9,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks remote get-url origin"
+          },
+          {
+            "t_ms": 3045.9,
+            "dur_ms": 3072.2,
+            "cmd": "--no-optional-locks fetch --all --no-write-fetch-head"
+          },
+          {
+            "t_ms": 3069.2,
+            "dur_ms": 0.6,
+            "cmd": "remote -v"
+          },
+          {
+            "t_ms": 3070.0,
+            "dur_ms": 0.5,
+            "cmd": "config --get-regexp ^remote\\..*\\.gh-resolved$"
+          },
+          {
+            "t_ms": 4006.6,
+            "dur_ms": 2107.2,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 6115.3,
+            "dur_ms": 0.8,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 6119.4,
+            "dur_ms": 1.3,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --sort=-committerdate --format=%(HEAD)%00%(refname:short)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:unix)"
+          },
+          {
+            "t_ms": 6119.4,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 6122.2,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 6123.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          },
+          {
+            "t_ms": 6125.4,
+            "dur_ms": 71.0,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ status --porcelain -z --untracked-files=all --find-renames=50%"
+          },
+          {
+            "t_ms": 6197.8,
+            "dur_ms": 1.1,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-parse HEAD"
+          },
+          {
+            "t_ms": 8009.9,
+            "dur_ms": 0.9,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10011.5,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ branch --show-current"
+          },
+          {
+            "t_ms": 10011.7,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ show-ref --head"
+          },
+          {
+            "t_ms": 10012.8,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ for-each-ref --format=%(upstream:short)%00%(upstream:track) refs/heads/main"
+          },
+          {
+            "t_ms": 10014.0,
+            "dur_ms": 0.7,
+            "cmd": "--no-optional-locks -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.srcPrefix=a/ -c diff.dstPrefix=b/ rev-list --left-right --count @{u}...HEAD"
+          }
+        ]
+      }
+    ],
+    "agg": {
+      "rss_settled_mib": 9.421875,
+      "rss_peak_mib": 11.3125,
+      "cpu_self_sec": 0.0,
+      "cpu_git_sec": 0.187414,
+      "cpu_total_sec": 0.187414,
+      "git_procs_window": 38,
+      "peak_parallel_git": 7,
+      "git_procs_to_load": 20,
+      "fetch_during_load": 0,
+      "fetch_offset_ms": [
+        3053.0,
+        3046.4,
+        3045.9
+      ]
+    }
+  }
+}

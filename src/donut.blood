@@ -1,0 +1,96 @@
+/// Rotating ASCII torus ("donut") for the Status panel about splash.
+/// Based on Andy Sloane's donut math, adapted from ziggity/src/donut.zig.
+namespace bliggity
+
+/// Luminance ramp, dim -> bright. A non-empty cell's level indexes this as `SHADES[level - 1]`.
+pub const DONUT_SHADES: str = ".,-~:;=!*#$@"
+pub const DONUT_MAX_LEVEL: u8 = 12
+
+/// Renders one frame into `out` (shade level 0 = empty, 1..=12 = brightness).
+/// `depth` is a caller-owned z-buffer scratch; both slices must be at least `w * h`.
+pub fn render_donut(frame: u64, w: u64, h: u64, mut depth: Vec<f64>, mut out: Vec<u8>) {
+    let total = w * h
+    if w == 0 || h == 0 { return }
+    if out.len() < total || depth.len() < total { return }
+    for i in 0..total {
+        out[i] = 0
+        depth[i] = 0.0
+    }
+    let ff = frame.to_f64()
+    let a = ff * 0.05
+    let b = ff * 0.025
+    let (sin_a, cos_a) = std.f64.sin_cos(a)
+    let (sin_b, cos_b) = std.f64.sin_cos(b)
+
+    let r1 = 1.0
+    let r2 = 2.0
+    let k2 = 6.0
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let cx = wf / 2.0
+    let cy = hf / 2.0
+    let kx = wf * k2 / (2.4 * (r1 + r2))
+    let ky = hf * k2 / (1.2 * (r1 + r2))
+    let k1 = if kx < ky { kx } else { ky }
+
+    let theta: f64 = 0.0
+    while theta < 6.2832 {
+        let (st, ct) = std.f64.sin_cos(theta)
+        let circlex = r2 + r1 * ct
+        let circley = r1 * st
+        let phi: f64 = 0.0
+        while phi < 6.2832 {
+            let (sp, cp) = std.f64.sin_cos(phi)
+            let x = circlex * (cos_b * cp + sin_a * sin_b * sp) - circley * cos_a * sin_b
+            let y = circlex * (sin_b * cp - sin_a * cos_b * sp) + circley * cos_a * cos_b
+            let z = k2 + cos_a * circlex * sp + circley * sin_a
+            if z > 0.001 {
+                let ooz = 1.0 / z
+                let xpf = cx + k1 * ooz * x
+                let ypf = cy - (k1 * 0.5) * ooz * y
+                if xpf >= 0.0 && ypf >= 0.0 {
+                    let xp = xpf.to_u64()
+                    let yp = ypf.to_u64()
+                    if xp < w && yp < h {
+                        let lum = cp * ct * sin_b - cos_a * ct * sp - sin_a * st + cos_b * (cos_a * st - ct * sin_a * sp)
+                        if lum > 0.0 {
+                            let idx = yp * w + xp
+                            if ooz > depth[idx] {
+                                depth[idx] = ooz
+                                let li = (lum * 8.0).to_u64()
+                                let clamped = if li >= 12 { 11 } else { li }
+                                out[idx] = (clamped + 1).to_u8()
+                            }
+                        }
+                    }
+                }
+            }
+            phi += 0.04
+        }
+        theta += 0.12
+    }
+}
+
+/// Converts a single rendered frame into lines of ASCII text.
+pub fn donut_lines(frame: u64, w: u64, h: u64) -> Vec<str> {
+    if w == 0 || h == 0 { return [] }
+    let total = w * h
+    let depth: Vec<f64> = Vec.filled(total, 0.0)
+    let buf: Vec<u8> = Vec.filled(total, 0)
+    render_donut(frame, w, h, mut depth, mut buf)
+    let shades: [u8] = DONUT_SHADES
+    let lines: Vec<str> = []
+    for y in 0..h {
+        let row = std.bytes.Bytes.with_capacity(w)
+        for x in 0..w {
+            let lv = buf[y * w + x]
+            if lv == 0 {
+                row.push_byte(' ')
+            } else {
+                row.push_byte(shades[(lv - 1).to_u64()])
+            }
+        }
+        lines.push(row.to_str() ?? "")
+    }
+    lines
+}

@@ -1,0 +1,430 @@
+/// Domain models, enums, sort orders, and color palette for bliggity.
+namespace bliggity
+
+@derive(Copy, Eq, Show)
+pub enum BranchSortOrder {
+    Date
+    Alphabetical
+}
+
+@derive(Copy, Eq, Show)
+pub enum FileSortOrder {
+    Name
+    Status
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommitGraphMode {
+    Off
+    Focused
+    On
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommitGraphScope {
+    Current
+    All
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogOrder {
+    Date
+    Topo
+    AuthorDate
+}
+
+@derive(Copy, Eq, Show)
+pub enum FetchPruneMode {
+    Git
+    On
+    Off
+}
+
+pub fn FetchPruneMode.arg(m: FetchPruneMode) -> Option<str> {
+    match m {
+        .Git => .None,
+        .On => .Some("--prune"),
+        .Off => .Some("--no-prune"),
+    }
+}
+
+pub fn LogOrder.flag(o: LogOrder) -> Option<str> {
+    match o {
+        .Date => .None,
+        .Topo => .Some("--topo-order"),
+        .AuthorDate => .Some("--author-date-order"),
+    }
+}
+
+pub fn LogOrder.graph_flag(o: LogOrder) -> str {
+    match o {
+        .Date => "--date-order",
+        .Topo => "--topo-order",
+        .AuthorDate => "--author-date-order",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RepoState {
+    Clean
+    Merging
+    Rebasing
+    CherryPicking
+    Reverting
+    Bisecting
+}
+
+pub fn RepoState.label(s: RepoState) -> str {
+    match s {
+        .Clean => "",
+        .Merging => "MERGING",
+        .Rebasing => "REBASING",
+        .CherryPicking => "CHERRY-PICK",
+        .Reverting => "REVERTING",
+        .Bisecting => "BISECTING",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Focus {
+    Status
+    Files
+    Branches
+    Commits
+    Stash
+    Main
+}
+
+pub fn Focus.title(f: Focus) -> str {
+    match f {
+        .Status => "Status",
+        .Files => "Files",
+        .Branches => "Branches",
+        .Commits => "Commits",
+        .Stash => "Stash",
+        .Main => "Diff",
+    }
+}
+
+pub fn Focus.is_side(f: Focus) -> bool { !(f is .Main) }
+
+pub fn Focus.index(f: Focus) -> u64 {
+    match f {
+        .Status => 0,
+        .Files => 1,
+        .Branches => 2,
+        .Commits => 3,
+        .Stash => 4,
+        .Main => 5,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FileFilter {
+    All
+    Staged
+    Unstaged
+    Tracked
+    Untracked
+    Conflicted
+}
+
+pub fn FileFilter.label(f: FileFilter) -> str {
+    match f {
+        .All => "all",
+        .Staged => "staged",
+        .Unstaged => "unstaged",
+        .Tracked => "tracked",
+        .Untracked => "untracked",
+        .Conflicted => "conflicted",
+    }
+}
+
+pub fn FileFilter.next(f: FileFilter) -> FileFilter {
+    match f {
+        .All => .Staged,
+        .Staged => .Unstaged,
+        .Unstaged => .Tracked,
+        .Tracked => .Untracked,
+        .Untracked => .Conflicted,
+        .Conflicted => .All,
+    }
+}
+
+pub fn FileFilter.prev(f: FileFilter) -> FileFilter {
+    match f {
+        .All => .Conflicted,
+        .Staged => .All,
+        .Unstaged => .Staged,
+        .Tracked => .Unstaged,
+        .Untracked => .Tracked,
+        .Conflicted => .Untracked,
+    }
+}
+
+pub fn FileFilter.matches(f: FileFilter, file: FileStatus) -> bool {
+    match f {
+        .All => true,
+        .Staged => file.has_staged,
+        .Unstaged => file.has_unstaged,
+        .Tracked => file.tracked || file.has_staged,
+        .Untracked => !(file.tracked || file.has_staged),
+        .Conflicted => file.conflict,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum BranchTab {
+    Local
+    Remotes
+    Tags
+}
+
+pub fn BranchTab.label(t: BranchTab) -> str {
+    match t {
+        .Local => "Local",
+        .Remotes => "Remotes",
+        .Tags => "Tags",
+    }
+}
+
+pub fn BranchTab.next(t: BranchTab) -> BranchTab {
+    match t {
+        .Local => .Remotes,
+        .Remotes => .Tags,
+        .Tags => .Local,
+    }
+}
+
+pub fn BranchTab.prev(t: BranchTab) -> BranchTab {
+    match t {
+        .Local => .Tags,
+        .Remotes => .Local,
+        .Tags => .Remotes,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RebaseAction {
+    Pick
+    Reword
+    Edit
+    Squash
+    Fixup
+    Drop
+}
+
+pub fn RebaseAction.word(a: RebaseAction) -> str {
+    match a {
+        .Pick => "pick",
+        .Reword => "reword",
+        .Edit => "edit",
+        .Squash => "squash",
+        .Fixup => "fixup",
+        .Drop => "drop",
+    }
+}
+
+pub fn RebaseAction.short(a: RebaseAction) -> str {
+    match a {
+        .Pick => "P",
+        .Reword => "R",
+        .Edit => "E",
+        .Squash => "S",
+        .Fixup => "F",
+        .Drop => "D",
+    }
+}
+
+pub struct FileStatus {
+    pub path: str
+    pub previous_path: Option<str> = .None
+    pub index_code: u8 = ' '
+    pub worktree_code: u8 = ' '
+    pub has_staged: bool = false
+    pub has_unstaged: bool = false
+    pub tracked: bool = true
+    pub added: bool = false
+    pub deleted: bool = false
+    pub conflict: bool = false
+}
+
+pub fn FileStatus.is_rename(f: FileStatus) -> bool { f.previous_path.is_some() }
+
+pub fn FileStatus.status_badge(f: FileStatus) -> str {
+    let b = std.bytes.Bytes.with_capacity(2)
+    b.push_byte(f.index_code)
+    b.push_byte(f.worktree_code)
+    b.to_str() ?? "  "
+}
+
+pub fn sort_files(mut files: Vec<FileStatus>, order: FileSortOrder) {
+    match order {
+        .Name => files.sort_by { a, b => std.Ord.cmp(a.path, b.path) },
+        .Status => files.sort_by { a, b =>
+            let ra = file_status_rank(a)
+            let rb = file_status_rank(b)
+            if ra != rb { std.Ord.cmp(ra, rb) } else { std.Ord.cmp(a.path, b.path) }
+        },
+    }
+}
+
+priv fn file_status_rank(f: FileStatus) -> u8 {
+    if f.conflict { 0 }
+    else if f.has_staged { 1 }
+    else if f.tracked { 2 }
+    else { 3 }
+}
+
+pub struct Branch {
+    pub name: str
+    pub upstream: Option<str> = .None
+    pub current: bool = false
+    pub gone: bool = false
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub oid: str = ""
+    pub timestamp: u64 = 0
+    pub subject: str = ""
+}
+
+pub struct Remote {
+    pub name: str
+    pub fetch_url: str = ""
+    pub push_url: str = ""
+}
+
+pub struct Tag {
+    pub name: str
+    pub oid: str = ""
+    pub subject: str = ""
+    pub date: u64 = 0
+}
+
+pub struct Commit {
+    pub hash: str
+    pub short_hash: str
+    pub parents: Vec<str> = []
+    pub subject: str
+    pub author: str
+    pub email: str = ""
+    pub date: str
+    pub timestamp: u64 = 0
+    pub unpushed: bool = false
+    pub is_head: bool = false
+    pub refs: Vec<str> = []
+    pub author_color: u8 = 7
+}
+
+pub struct StashEntry {
+    pub index: u64
+    pub name: str
+    pub message: str
+    pub hash: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum PrState {
+    Open
+    Draft
+    Merged
+    Closed
+}
+
+pub fn PrState.badge(s: PrState) -> str {
+    match s {
+        .Open => "OPEN",
+        .Draft => "DRAFT",
+        .Merged => "MERGED",
+        .Closed => "CLOSED",
+    }
+}
+
+pub struct PrInfo {
+    pub number: u64
+    pub title: str
+    pub branch: str
+    pub state: PrState
+    pub url: str = ""
+}
+
+pub struct RepoSummary {
+    pub name: str = ""
+    pub root: str = ""
+    pub git_dir: str = ""
+    pub branch: str = "(detached)"
+    pub head_oid: str = ""
+    pub head_short: str = ""
+    pub upstream: Option<str> = .None
+    pub ahead: u64 = 0
+    pub behind: u64 = 0
+    pub state: RepoState = .Clean
+    pub staged_count: u64 = 0
+    pub unstaged_count: u64 = 0
+    pub untracked_count: u64 = 0
+    pub conflict_count: u64 = 0
+    pub engine: str = "bit"
+}
+
+pub struct CommandLogEntry {
+    pub command: str
+    pub exit_code: i32
+    pub elapsed_ms: u64
+    pub output: str
+    pub via_bit: bool = false
+}
+
+pub struct RecentRepo {
+    pub path: str
+    pub name: str
+    pub branch: str = ""
+}
+
+pub struct RebasePlanItem {
+    pub hash: str
+    pub short_hash: str
+    pub subject: str
+    pub action: RebaseAction = .Pick
+}
+
+/// 256-color palette indices for consistent per-author coloring across
+/// the Commits panel, inline graph, and commit graph viewer.
+pub const AUTHOR_PALETTE: [u8; 16] = [
+    33, 39, 43, 80, 78, 113, 149, 186,
+    178, 208, 209, 203, 168, 170, 141, 111,
+]
+
+/// Stable 256-color index for an author name using FNV-1a.
+@overflow(wrap)
+pub fn author_color_index(name: str) -> u8 {
+    let h: u64 = 0xcbf29ce484222325
+    let d: [u8] = name
+    for b in d {
+        h ^= b.to_u64()
+        h *= 0x100000001b3
+    }
+    AUTHOR_PALETTE[h % 16]
+}
+
+/// Extract up to two uppercase initials from an author name.
+pub fn author_initials(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(2)
+    let want = true
+    let d: [u8] = name
+    for b in d {
+        if b == ' ' || b == '-' || b == '_' || b == '.' {
+            want = true
+            continue
+        }
+        if want {
+            let up = if b >= 'a' && b <= 'z' { b - 32 } else { b }
+            if up >= 'A' && up <= 'Z' || (up >= '0' && up <= '9') {
+                out.push_byte(up)
+                if out.len() >= 2 { break }
+            }
+            want = false
+        }
+    }
+    if out.len() == 0 { return "??" }
+    out.to_str() ?? "??"
+}

@@ -1,0 +1,96 @@
+/// Pull request status loader and parser powered by `maria-rcks/bh`'s pure-Blood JSON parser.
+/// Queries `bh` (preferred if configured) or `gh` with `pr list --json number,title,headRefName,state,isDraft,url`.
+namespace bliggity
+
+/// Parses the JSON output of `bh`/`gh pr list --json number,title,headRefName,state,isDraft,url`
+/// using `maria-rcks/bh`'s `bh.parse_json`.
+pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
+    let out: Vec<PrInfo> = []
+    let doc = bh.parse_json(raw, false) catch { bh.BadJson { .. } => return out }
+    let .Arr(items) = doc else { return out }
+    for item in items {
+        let .Obj(pairs) = item else { continue }
+        let number: u64 = 0
+        let title = ""
+        let branch = ""
+        let state_str = "OPEN"
+        let is_draft = false
+        let url = ""
+        for p in pairs {
+            match p.key {
+                "number" => {
+                    number = match p.val {
+                        .Int(n) if n >= 0 => n.to_u64(),
+                        .Num(x) if x >= 0.0 => x.to_u64(),
+                        _ => 0,
+                    }
+                }
+                "title" => {
+                    if p.val is .Str(s) { title = s.clone() }
+                }
+                "headRefName" => {
+                    if p.val is .Str(s) { branch = s.clone() }
+                }
+                "state" => {
+                    if p.val is .Str(s) { state_str = s.clone() }
+                }
+                "isDraft" => {
+                    if p.val is .Bool(b) { is_draft = b }
+                }
+                "url" => {
+                    if p.val is .Str(s) { url = s.clone() }
+                }
+                _ => (),
+            }
+        }
+        if number == 0 || branch.is_empty() { continue }
+        let state: PrState = if eq_icase(state_str, "MERGED") {
+            .Merged
+        } else if eq_icase(state_str, "CLOSED") {
+            .Closed
+        } else if is_draft {
+            .Draft
+        } else {
+            .Open
+        }
+        out.push(PrInfo { number, title, branch, state, url })
+    }
+    out
+}
+
+/// Fetches PR metadata via `bh` (preferred if `BLIGGITY_BH` is set) or `gh` on `PATH`.
+pub fn load_pr_statuses(repo_root: str) -> Vec<PrInfo> needs { std.sys.Process, std.sys.Env } {
+    let tool = if std.sys.Env.var("BLIGGITY_BH") is .Some(p) && !p.is_empty() {
+        p
+    } else {
+        "gh"
+    }
+    let cmd = std.sys.Command {
+        program: tool,
+        args: [
+            "pr", "list",
+            "--state", "all",
+            "--limit", "50",
+            "--json", "number,title,headRefName,state,isDraft,url",
+        ],
+        cwd: repo_root.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 5_000_000_000,
+    }
+    let res = try {
+        std.sys.run_bytes(cmd, 524_288)?
+    } catch {
+        std.sys.IoError { .. } => return [],
+    }
+    if !(res.status is .Code { code: 0 }) { return [] }
+    parse_pr_list_json(res.stdout)
+}
+
+/// Finds the PR matching a local branch name.
+pub fn find_pr_for_branch(prs: [PrInfo], branch: str) -> Option<PrInfo> {
+    for pr in prs {
+        if pr.branch.eq(branch) { return .Some(pr.clone()) }
+    }
+    .None
+}

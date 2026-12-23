@@ -1,0 +1,84 @@
+/// Custom `pkg/tui` host event loop for bliggity.
+/// Keeps idle CPU near zero (only ticks the Status panel donut when visible) and gives
+/// event handlers full Blood `needs` effect access for in-process `maria-rcks/bit` calls.
+namespace bliggity
+
+pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let cfg = tui.RunConfig {
+        alt_screen: true,
+        mouse: true,
+        kitty: true,
+        probes: false,
+        tick_ms: 0,
+        title: "bliggity — ${app.summary.name}",
+    }
+    let h = tui.open_host(cfg)
+    if !h.is_tty() {
+        let _ = terminal.Host.close(move h)
+        std.sys.Stdio.eprintln("bliggity: no interactive terminal available")
+        return 1
+    }
+    let ws = h.size()
+    let cols = if ws.ws_col > 0 { ws.ws_col } else { 100u16 }
+    let rows = if ws.ws_row > 0 { ws.ws_row } else { 32u16 }
+    let caps = terminal.caps_for_env("xterm-256color", "truecolor", .None, .None, false)
+    let rt = tui.Runtime.new<AppMsg>(cols, rows, ui.tokens.Theme.Dark, caps, cfg)
+    let wch = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wch)
+
+    let scratch: [u8; 4096] = [0; 4096]
+    let events = Vec.with_capacity<terminal.Event>(32u64)
+    let dirty = true
+    let status: u8 = 0
+
+    while !app.quit && h.is_tty() {
+        if dirty {
+            if !app.pending_osc52.is_empty() {
+                let seq = app.pending_osc52.clone()
+                app.pending_osc52 = ""
+                let osc_ok = try { std.sys.Stdio.write_out(seq)?; true } catch { std.sys.IoError { .. } => false }
+                if !osc_ok { app.set_toast("Clipboard write failed", true) }
+            }
+            let now = h.now()
+            rt.mark_dirty()
+            rt.render(now) { v => draw_app(app, mut v) }
+            if !rt.flush(mut h) {
+                status = 1
+                break
+            }
+            dirty = false
+        }
+        // Only animate at ~15fps when the Status donut is actually visible!
+        // Everywhere else, wait indefinitely with zero CPU usage.
+        let animate = (app.focus is .Status) && (app.modal is .None) && !app.fullscreen_diff && !app.side_by_side && !app.graph_viewer_open
+        let base_dl = if animate { h.now().wrapping_add(66_000_000) } else { 0u64 }
+        let dl = rt.keys.wait_deadline(base_dl)
+        let ready = rt.poll_host(mut h, wch, dl, mut scratch)
+        if ready < 0 {
+            status = 1
+            break
+        }
+        let now2 = h.now()
+        events.clear()
+        rt.step_bytes(b"", now2, mut events)
+        h.sync_input_deadline(rt.keys.deadline)
+        let got_input = events.len() > 0
+        for ev in events {
+            match ev {
+                .Resize { cols: nc, rows: nr, .. } => {
+                    rt.resize(nc.to_u16(), nr.to_u16())
+                    dirty = true
+                }
+                _ => {
+                    if app.handle_event(ev) { dirty = true }
+                }
+            }
+        }
+        if animate && !got_input && ready == 0 {
+            app.donut_frame = app.donut_frame.wrapping_add(1)
+            dirty = true
+        }
+    }
+    let hc = terminal.Host.close(move h)
+    if hc != 0 { hc.to_u8() } else { status }
+}

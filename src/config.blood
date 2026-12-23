@@ -1,0 +1,207 @@
+/// Configuration, theme palette (256-color indices), custom commands, and INI loader.
+/// Loads defaults, then `BLIGGITY_CONFIG` (or `ZIGGITY_CONFIG`), then `<git_dir>/bliggity.ini`
+/// (or `<git_dir>/ziggity.ini`). Never auto-reads a `.ziggity.ini` from the working tree.
+namespace bliggity
+
+pub struct Palette {
+    pub selected_bg: u8 = 24
+    pub inactive_selected_bg: u8 = 8
+    pub selected_fg: u8 = 15
+    pub active: u8 = 2
+    pub inactive_border: u8 = 8
+    pub muted: u8 = 8
+    pub title: u8 = 7
+    pub accent: u8 = 14
+    pub staged: u8 = 2
+    pub unstaged: u8 = 9
+    pub warning: u8 = 11
+    pub added: u8 = 2
+    pub removed: u8 = 9
+    pub word_add_bg: u8 = 22
+    pub word_del_bg: u8 = 52
+    pub hunk: u8 = 14
+    pub header: u8 = 13
+    pub hash: u8 = 3
+    pub tag: u8 = 3
+    pub footer: u8 = 12
+    pub footer_key: u8 = 14
+}
+
+pub struct CustomCommand {
+    pub key: str
+    pub command: str
+}
+
+pub struct Config {
+    pub palette: Palette = Palette {}
+    pub file_sort: FileSortOrder = .Name
+    pub branch_sort: BranchSortOrder = .Date
+    pub log_order: LogOrder = .Date
+    pub commit_graph: CommitGraphMode = .On
+    pub commit_graph_scope: CommitGraphScope = .Current
+    pub fetch_prune: FetchPruneMode = .Git
+    pub commit_summary_limit: u64 = 50
+    pub commit_body_guide: u64 = 72
+    pub auto_fetch_ms: u64 = 3500
+    pub soft_wrap: bool = false
+    pub show_file_tree: bool = false
+    pub staging_split: bool = false
+    pub editor_command: str = ""
+    pub ai_command: str = ""
+    pub ai_commit_auto_title: bool = false
+    pub ai_commit_auto_description: bool = false
+    pub ai_commit_style_defaults: bool = true
+    pub custom_commands: Vec<CustomCommand> = []
+    pub legacy_config_warning: bool = false
+    pub warnings: Vec<str> = []
+}
+
+pub fn Config.default() -> Config { Config {} }
+
+/// Loads configuration for a repository using env + `<git_dir>/ziggity.ini` / `bliggity.ini`.
+pub fn Config.load(git_dir: str, repo_root: str) -> Config needs { std.sys.Env, std.sys.Fs } {
+    let cfg = Config.default()
+    let env_path = std.sys.Env.var("BLIGGITY_CONFIG") ?? std.sys.Env.var("ZIGGITY_CONFIG") ?? ""
+    if !env_path.is_empty() {
+        let txt = read_config_text(env_path, mut cfg)
+        if !txt.is_empty() {
+            cfg.apply_ini(txt)
+        }
+    }
+    for name in ["ziggity.ini", "bliggity.ini"] {
+        let p = "$git_dir/$name"
+        if (try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }) {
+            let txt = read_config_text(p, mut cfg)
+            if !txt.is_empty() { cfg.apply_ini(txt) }
+        }
+    }
+    if (try { std.sys.Fs.exists("$repo_root/.ziggity.ini")? } catch { std.sys.IoError { .. } => false }) {
+        cfg.legacy_config_warning = true
+        cfg.warnings.push("Ignoring .ziggity.ini in working tree; move to .git/ziggity.ini")
+    }
+    cfg
+}
+
+priv fn read_config_text(path: str, mut cfg: Config) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            cfg.warnings.push("Could not read config file: $path")
+            ""
+        }
+        std.Malformed { .. } => {
+            cfg.warnings.push("Config file is not valid UTF-8: $path")
+            ""
+        }
+    }
+}
+
+/// Parses INI lines into `cfg`. Comments start with `#` or `;`.
+pub fn Config.apply_ini(mut cfg: Config, text: str) {
+    for raw_line in text.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") || line.starts_with("[") {
+            continue
+        }
+        let eq = line.find("=") catch { std.NotFound { .. } => continue }
+        let key = line[0..eq].trim()
+        let val = strip_quotes(line[eq + 1..line.len()].trim())
+        if key.is_empty() { continue }
+        if key.starts_with("color.") {
+            let cname = key[6..key.len()]
+            if parse_u8(val) is .Some(idx) { cfg.set_color(cname, idx) }
+            continue
+        }
+        if key.starts_with("command.") {
+            let k = key[8..key.len()]
+            if !k.is_empty() && !val.is_empty() {
+                cfg.custom_commands.push(CustomCommand { key: k.clone(), command: val.clone() })
+            }
+            continue
+        }
+        match key {
+            "file_sort" => cfg.file_sort = if eq_icase(val, "status") { .Status } else { .Name },
+            "branch_sort" => cfg.branch_sort = if eq_icase(val, "alphabetical") || eq_icase(val, "name") { .Alphabetical } else { .Date },
+            "log_order" => {
+                if eq_icase(val, "topo") { cfg.log_order = .Topo }
+                else if eq_icase(val, "author_date") { cfg.log_order = .AuthorDate }
+                else { cfg.log_order = .Date }
+            }
+            "commit_graph" => {
+                if eq_icase(val, "off") { cfg.commit_graph = .Off }
+                else if eq_icase(val, "focused") { cfg.commit_graph = .Focused }
+                else { cfg.commit_graph = .On }
+            }
+            "commit_graph_scope" => cfg.commit_graph_scope = if eq_icase(val, "all") { .All } else { .Current },
+            "fetch_prune" => {
+                if eq_icase(val, "on") || eq_icase(val, "true") { cfg.fetch_prune = .On }
+                else if eq_icase(val, "off") || eq_icase(val, "false") { cfg.fetch_prune = .Off }
+                else { cfg.fetch_prune = .Git }
+            }
+            "commit_summary_limit" => {
+                if parse_pos_u64(val) is .Some(n) { cfg.commit_summary_limit = n }
+            }
+            "commit_body_guide" => {
+                if parse_pos_u64(val) is .Some(n) { cfg.commit_body_guide = n }
+            }
+            "soft_wrap" => cfg.soft_wrap = parse_bool(val),
+            "show_file_tree" => cfg.show_file_tree = parse_bool(val),
+            "staging_split" => cfg.staging_split = parse_bool(val),
+            "editor_command" => cfg.editor_command = val.clone(),
+            "ai.command" => cfg.ai_command = val.clone(),
+            "ai.commit.auto_title" => cfg.ai_commit_auto_title = parse_bool(val),
+            "ai.commit.auto_description" => cfg.ai_commit_auto_description = parse_bool(val),
+            "ai.commit.style_defaults" => cfg.ai_commit_style_defaults = parse_bool(val),
+            _ => (),
+        }
+    }
+}
+
+priv fn Config.set_color(mut cfg: Config, name: str, idx: u8) {
+    match name {
+        "selected_bg" => cfg.palette.selected_bg = idx,
+        "inactive_selected_bg" => cfg.palette.inactive_selected_bg = idx,
+        "selected_fg" => cfg.palette.selected_fg = idx,
+        "active" => cfg.palette.active = idx,
+        "inactive_border" => cfg.palette.inactive_border = idx,
+        "muted" => cfg.palette.muted = idx,
+        "title" => cfg.palette.title = idx,
+        "accent" => cfg.palette.accent = idx,
+        "staged" => cfg.palette.staged = idx,
+        "unstaged" => cfg.palette.unstaged = idx,
+        "warning" => cfg.palette.warning = idx,
+        "added" => cfg.palette.added = idx,
+        "removed" => cfg.palette.removed = idx,
+        "word_add_bg" => cfg.palette.word_add_bg = idx,
+        "word_del_bg" => cfg.palette.word_del_bg = idx,
+        "hunk" => cfg.palette.hunk = idx,
+        "header" => cfg.palette.header = idx,
+        "hash" => cfg.palette.hash = idx,
+        "tag" => cfg.palette.tag = idx,
+        "footer" => cfg.palette.footer = idx,
+        "footer_key" => cfg.palette.footer_key = idx,
+        _ => (),
+    }
+}
+
+priv fn strip_quotes(s: str) -> str {
+    if s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'"))) {
+        return s[1..s.len() - 1].clone()
+    }
+    s.clone()
+}
+
+priv fn parse_bool(s: str) -> bool {
+    eq_icase(s, "true") || eq_icase(s, "1") || eq_icase(s, "yes") || eq_icase(s, "on")
+}
+
+priv fn parse_u8(s: str) -> Option<u8> {
+    let v = std.num.parse_u64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if v <= 255 { .Some(v.to_u8()) } else { .None }
+}
+
+priv fn parse_pos_u64(s: str) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if v > 0 { .Some(v) } else { .None }
+}

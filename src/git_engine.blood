@@ -1,0 +1,960 @@
+/// Unified Git engine for bliggity:
+/// - ALL read paths (status, summary, branches, tags, remotes, commits, stash list, diffs)
+///   run 100% in-process through `maria-rcks/bit` (`lib.*`) with zero `git` subprocess forks.
+/// - Mutation / network / fallback operations (stage, commit, checkout, rebase, stash, fetch,
+///   pull, push with `--force-with-lease`, hunk/line `git apply`, undo) run system `git` and
+///   log every command with exit code, duration, and output.
+namespace bliggity
+
+/// Complete in-process snapshot of a Git repository loaded via `maria-rcks/bit`.
+pub struct RepoSnapshot {
+    pub summary: RepoSummary = RepoSummary {}
+    pub files: Vec<FileStatus> = []
+    pub branches: Vec<Branch> = []
+    pub remotes: Vec<Remote> = []
+    pub tags: Vec<Tag> = []
+    pub commits: Vec<Commit> = []
+    pub stashes: Vec<StashEntry> = []
+    pub head_tree_oid: Option<lib.Oid> = .None
+    pub using_bit: bool = true
+    pub last_error: str = ""
+}
+
+/// Checks if the current directory is inside a Git repository (in-process via `maria-rcks/bit`).
+pub fn is_git_repo() -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env } {
+    try {
+        let _ = lib.open_repo()?
+        true
+    } catch {
+        lib.Pass {} => false,
+    }
+}
+
+/// Loads a full repository snapshot completely in-process via `maria-rcks/bit` (`0` git forks!).
+pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { lib.Pass } {
+    let repo = lib.open_repo()?
+    let snap = RepoSnapshot {}
+    let root = repo.root.clone()
+    let git_dir = repo.git_dir.clone()
+    let repo_name = basename_of(root)
+    let state = detect_repo_state(git_dir)
+
+    let packed: std.ReadMap = lib.map_file("${repo.common}/packed-refs")? ?? std.ReadMap.empty()
+    defer lib.unmap(move packed)
+    let store: lib.Store = lib.open_store(repo.common)?
+    defer lib.close_store(move store)
+
+    let branch_opt = lib.current_branch(repo)?
+    let branch_name = match branch_opt {
+        .Some(b) => b.clone(),
+        .None => "(detached)",
+    }
+    let head_oid_opt: Option<lib.Oid> = try {
+        let id = lib.read_ref(repo, packed, "HEAD")?
+        id
+    } catch {
+        lib.Pass {} => .None,
+    }
+
+    let head_hex = match head_oid_opt {
+        .Some(id) => id.hex(),
+        .None => "",
+    }
+    let head_short = short_hash_of(head_hex)
+
+    let head_tree_obj: Option<lib.Object> = match head_oid_opt {
+        .Some(id) => {
+            try {
+                let t = lib.tree_of(mut store, id)?
+                snap.head_tree_oid = .Some(lib.read_commit(mut store, id)?.tree)
+                .Some(t)
+            } catch {
+                lib.Pass {} => .None,
+            }
+        }
+        .None => .None,
+    }
+
+    // 1. Upstream & ahead/behind for HEAD
+    let upstream_full: Option<str> = match branch_opt {
+        .Some(b) => try { lib.upstream_of(repo, b)? } catch { lib.Pass {} => .None },
+        .None => .None,
+    }
+    let upstream_short: Option<str> = match upstream_full {
+        .Some(u) => try { .Some(lib.short_remote(repo, packed, u)?) } catch { lib.Pass {} => .Some(u.clone()) },
+        .None => .None,
+    }
+    let head_ahead: u64 = 0
+    let head_behind: u64 = 0
+    let upstream_oid_opt: Option<lib.Oid> = match upstream_full {
+        .Some(u) => try { lib.read_ref(repo, packed, u)? } catch { lib.Pass {} => .None },
+        .None => .None,
+    }
+    if head_oid_opt is .Some(h_id) {
+        if upstream_oid_opt is .Some(u_id) {
+            let hist = lib.open_history(repo)?
+            let (ah, bh) = try {
+                lib.ahead_behind(mut store, mut hist, h_id, u_id)?
+            } catch {
+                lib.Pass {} => (0u64, 0u64),
+            }
+            head_ahead = ah
+            head_behind = bh
+        }
+    }
+
+    // 2. Working tree & index status (in-process via bit!)
+    let index_opt: Option<lib.Index> = try {
+        .Some(lib.open_index("$git_dir/index")?)
+    } catch {
+        lib.Pass {} => .None,
+    }
+    let files: Vec<FileStatus> = []
+    let staged_count: u64 = 0
+    let unstaged_count: u64 = 0
+    let untracked_count: u64 = 0
+    let conflict_count: u64 = 0
+    let tracked_paths: Set<str> = Set.new()
+
+    match move index_opt {
+        .Some(ix) => {
+        // Detect conflicted entries (stage > 0) and collect tracked paths
+        let seen_conflict: Set<str> = Set.new()
+        for ei in 0..ix.entries.len() {
+            let e = ix.entries[ei]
+            let name_bytes = ix.name(ei)
+            let p = std.text.from_utf8_lossy(name_bytes)
+            tracked_paths.insert(p.clone())
+            if e.stage != 0 && !seen_conflict.contains(p) {
+                seen_conflict.insert(p.clone())
+                conflict_count += 1
+                files.push(FileStatus {
+                    path: p,
+                    index_code: 'U',
+                    worktree_code: 'U',
+                    has_staged: false,
+                    has_unstaged: true,
+                    tracked: true,
+                    conflict: true,
+                })
+            }
+        }
+
+        let file_map: Map<str, u64> = Map.new()
+        for fi in 0..files.len() {
+            file_map.insert(files[fi].path.clone(), fi)
+        }
+
+        // Staged changes: HEAD tree vs index
+        let staged = lib.Changes.new()
+        let staged_ok = true
+        if head_tree_obj is .Some(ht) {
+            staged_ok = try {
+                lib.compare_index(mut store, ht, ix, [], mut staged)?
+                lib.find_renames(mut store, mut staged)?
+                true
+            } catch {
+                lib.Pass {} => false,
+            }
+        } else {
+            // Unborn HEAD: every stage-0 index entry is newly added.
+            for ei in 0..ix.entries.len() {
+                if ix.entries[ei].stage != 0 { continue }
+                let p = std.text.from_utf8_lossy(ix.name(ei))
+                if file_map.contains(p) { continue }
+                let idx = files.len()
+                file_map.insert(p.clone(), idx)
+                files.push(FileStatus {
+                    path: p,
+                    index_code: 'A',
+                    worktree_code: ' ',
+                    has_staged: true,
+                    has_unstaged: false,
+                    tracked: true,
+                    added: true,
+                })
+                staged_count += 1
+            }
+        }
+
+        for i in 0..staged.list.len() {
+            let ch = staged.list[i]
+            let p = std.text.from_utf8_lossy(staged.name(i))
+            if seen_conflict.contains(p) { continue }
+            let code: u8 = if ch.score > 0 { 'R' } else if ch.old.mode == 0 { 'A' } else if ch.new.mode == 0 { 'D' } else { 'M' }
+            let prev: Option<str> = if ch.score > 0 { .Some(std.text.from_utf8_lossy(staged.old_name(i))) } else { .None }
+            let idx = files.len()
+            file_map.insert(p.clone(), idx)
+            files.push(FileStatus {
+                path: p,
+                previous_path: prev,
+                index_code: code,
+                worktree_code: ' ',
+                has_staged: true,
+                has_unstaged: false,
+                tracked: true,
+                added: code == 'A',
+                deleted: code == 'D',
+            })
+            staged_count += 1
+        }
+
+        if !staged_ok {
+            snap.last_error = "partial staged diff: unsupported repository feature"
+        }
+
+        // Unstaged changes: index vs working tree
+        let disk = lib.Changes.new()
+        let disk_ok = try {
+            lib.compare_disk(ix, [], mut disk)?
+            true
+        } catch {
+            lib.Pass {} => false,
+        }
+        if !disk_ok {
+            snap.last_error = "partial worktree diff: unsupported repository feature"
+        }
+        for i in 0..disk.list.len() {
+            let ch = disk.list[i]
+            let p = std.text.from_utf8_lossy(disk.name(i))
+            if seen_conflict.contains(p) { continue }
+            let code: u8 = if ch.new.mode == 0 { 'D' } else { 'M' }
+            if file_map.lookup(p) is .Some(fi) {
+                files[fi].worktree_code = code
+                files[fi].has_unstaged = true
+                if code == 'D' { files[fi].deleted = true }
+                unstaged_count += 1
+            } else {
+                let idx = files.len()
+                file_map.insert(p.clone(), idx)
+                files.push(FileStatus {
+                    path: p,
+                    index_code: ' ',
+                    worktree_code: code,
+                    has_staged: false,
+                    has_unstaged: true,
+                    tracked: true,
+                    deleted: code == 'D',
+                })
+                unstaged_count += 1
+            }
+        }
+            lib.close_index(move ix)
+        }
+        .None => (),
+    }
+
+    // Untracked files scan respecting .gitignore patterns
+    let ignored = load_ignore_patterns(root)
+    let untracked: Vec<str> = []
+    scan_untracked(root, "", tracked_paths, ignored, mut untracked, 500)
+    for up in untracked {
+        untracked_count += 1
+        files.push(FileStatus {
+            path: up.clone(),
+            index_code: '?',
+            worktree_code: '?',
+            has_staged: false,
+            has_unstaged: true,
+            tracked: false,
+            added: true,
+        })
+    }
+
+    sort_files(mut files, .Name)
+
+    // 3. Local branches, remote branches, tags (in-process via bit!)
+    let ref_decorations: Map<str, Vec<str>> = Map.new()
+    let branches: Vec<Branch> = []
+    let local_refs = try { lib.list_refs(repo, packed, "refs/heads/")? } catch { lib.Pass {} => lib.Refs { names: std.bytes.Bytes.new(), list: [] } }
+    for ri in 0..local_refs.list.len() {
+        let r = local_refs.list[ri]
+        let full_name = std.text.from_utf8_lossy(local_refs.name(ri))
+        let short_name = if full_name.starts_with("refs/heads/") { full_name[11..full_name.len()].clone() } else { full_name.clone() }
+        let hex = r.id.hex()
+        let is_cur = match branch_opt { .Some(b) => b.eq(short_name), .None => false }
+        let up_full: Option<str> = try { lib.upstream_of(repo, short_name)? } catch { lib.Pass {} => .None }
+        let up_short: Option<str> = match up_full {
+            .Some(u) => try { .Some(lib.short_remote(repo, packed, u)?) } catch { lib.Pass {} => .Some(u.clone()) },
+            .None => .None,
+        }
+        let gone = false
+        let ah: u64 = 0
+        let bh: u64 = 0
+        if up_full is .Some(u) {
+            let u_oid = try { lib.read_ref(repo, packed, u)? } catch { lib.Pass {} => .None }
+            if u_oid is .None {
+                gone = true
+            } else if u_oid is .Some(uid) {
+                if is_cur {
+                    ah = head_ahead
+                    bh = head_behind
+                } else if r.id != uid {
+                    let h2 = try { lib.open_history(repo)? } catch { lib.Pass {} => lib.History { commits: [], flags: [], index: Map.new(), shallow: Set.new(), hidden: Set.new(), ahead: lib.Ahead.new() } }
+                    let (a2, b2) = try { lib.ahead_behind(mut store, mut h2, r.id, uid)? } catch { lib.Pass {} => (0u64, 0u64) }
+                    ah = a2
+                    bh = b2
+                }
+            }
+        }
+        let (ts, subj) = commit_ts_subject(mut store, r.id)
+        branches.push(Branch {
+            name: short_name.clone(),
+            upstream: up_short,
+            current: is_cur,
+            gone,
+            ahead: ah,
+            behind: bh,
+            oid: hex.clone(),
+            timestamp: ts,
+            subject: subj,
+        })
+        add_decoration(mut ref_decorations, hex, short_name)
+    }
+
+    let remote_refs = try { lib.list_refs(repo, packed, "refs/remotes/")? } catch { lib.Pass {} => lib.Refs { names: std.bytes.Bytes.new(), list: [] } }
+    for ri in 0..remote_refs.list.len() {
+        let r = remote_refs.list[ri]
+        let full_name = std.text.from_utf8_lossy(remote_refs.name(ri))
+        if full_name.ends_with("/HEAD") { continue }
+        let short_name = if full_name.starts_with("refs/remotes/") { full_name[13..full_name.len()].clone() } else { full_name.clone() }
+        add_decoration(mut ref_decorations, r.id.hex(), short_name)
+    }
+
+    // 4. Tags
+    let tags: Vec<Tag> = []
+    let tag_refs = try { lib.list_refs(repo, packed, "refs/tags/")? } catch { lib.Pass {} => lib.Refs { names: std.bytes.Bytes.new(), list: [] } }
+    for ti in 0..tag_refs.list.len() {
+        let r = tag_refs.list[ti]
+        let full_name = std.text.from_utf8_lossy(tag_refs.name(ti))
+        let name = if full_name.starts_with("refs/tags/") { full_name[10..full_name.len()].clone() } else { full_name.clone() }
+        let hex = r.id.hex()
+        let (ts, subj) = tag_ts_subject(mut store, r.id)
+        tags.push(Tag { name: name.clone(), oid: hex.clone(), subject: subj, date: ts })
+        add_decoration(mut ref_decorations, hex, "tag:$name")
+    }
+
+    // 5. Remotes from repo.config (in-process!)
+    let remotes = extract_remotes(repo.config, remote_refs)
+
+    // 6. Commits (in-process date-ordered DAG walk via bit!)
+    let unpushed_set: Set<lib.Oid> = Set.new()
+    if head_oid_opt is .Some(h_id) {
+        if upstream_oid_opt is .Some(u_id) && head_ahead > 0 {
+            collect_unpushed(mut store, h_id, u_id, mut unpushed_set, std.num.min(head_ahead + 64, 512))
+        }
+    }
+    let commits = match head_oid_opt {
+        .Some(h_id) => walk_commits(mut store, h_id, commit_limit, ref_decorations, unpushed_set),
+        .None => [],
+    }
+
+    // 7. Stashes from logs/refs/stash (in-process!)
+    let stashes = load_stashes_in_process(repo.common)
+
+    snap.summary = RepoSummary {
+        name: repo_name,
+        root,
+        git_dir,
+        branch: branch_name,
+        head_oid: head_hex,
+        head_short,
+        upstream: upstream_short,
+        ahead: head_ahead,
+        behind: head_behind,
+        state,
+        staged_count,
+        unstaged_count,
+        untracked_count,
+        conflict_count,
+        engine: "bit",
+    }
+    snap.files = files
+    snap.branches = branches
+    snap.remotes = remotes
+    snap.tags = tags
+    snap.commits = commits
+    snap.stashes = stashes
+    snap
+}
+
+/// Max blob size (bytes) read for in-process diff previews to keep RSS low.
+const MAX_PREVIEW_BLOB_BYTES: u64 = 524_288
+
+/// Computes a file diff 100% in-process using `maria-rcks/bit`'s object store + `lib.diff_lines`!
+pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, context_lines: u64 = 3) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    if untracked {
+        if looks_binary_path(path) {
+            let out = ParsedDiff {}
+            out.lines.push(DiffLine { kind: .Note, text: "Binary file $path" })
+            return out
+        }
+        let repo_opt: Option<lib.Repo> = try { .Some(lib.open_repo()?) } catch { lib.Pass {} => .None }
+        let full_path = match repo_opt {
+            .Some(r) => "${r.root}/$path",
+            .None => path.clone(),
+        }
+        let content = try { std.sys.Fs.read(full_path)? } catch { std.sys.IoError { .. } => [] }
+        if content.len() > MAX_PREVIEW_BLOB_BYTES {
+            let out = ParsedDiff {}
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (${content.len()} bytes)" })
+            return out
+        }
+        return diff_bytes_in_process(path, [], content, context_lines)
+    }
+    let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff {} }
+    let packed = (lib.map_file("${repo.common}/packed-refs") catch { lib.Pass {} => .None }) ?? std.ReadMap.empty()
+    defer lib.unmap(move packed)
+    let store = lib.open_store(repo.common) catch { lib.Pass {} => return ParsedDiff {} }
+    defer lib.close_store(move store)
+    let ix = lib.open_index("${repo.git_dir}/index") catch { lib.Pass {} => return ParsedDiff {} }
+    defer lib.close_index(move ix)
+
+    let path_b: [u8] = path
+    let (idx_pos, found_ix) = ix.search(path_b)
+    let index_bytes: Vec<u8> = if found_ix && idx_pos < ix.entries.len() {
+        let oid = ix.entries[idx_pos].id
+        read_blob_bytes(mut store, oid)
+    } else {
+        []
+    }
+
+    if staged {
+        let head_bytes: Vec<u8> = match (try { lib.read_ref(repo, packed, "HEAD")? } catch { lib.Pass {} => .None }) {
+            .Some(h_id) => {
+                match find_blob_in_commit(mut store, h_id, path) {
+                    .Some(b_oid) => read_blob_bytes(mut store, b_oid),
+                    .None => [],
+                }
+            }
+            .None => [],
+        }
+        return diff_bytes_in_process(path, head_bytes, index_bytes, context_lines)
+    }
+
+    let disk_path = "${repo.root}/$path"
+    let disk_bytes = try { std.sys.Fs.read(disk_path)? } catch { std.sys.IoError { .. } => [] }
+    if disk_bytes.len() > MAX_PREVIEW_BLOB_BYTES || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
+        let out = ParsedDiff {}
+        out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview" })
+        return out
+    }
+    diff_bytes_in_process(path, index_bytes, disk_bytes, context_lines)
+}
+
+/// Computes a commit's full diff (against first parent) 100% in-process via `maria-rcks/bit`!
+pub fn load_commit_diff_in_process(oid_hex: str, context_lines: u64 = 3) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env } {
+    let .Some(oid) = lib.Oid.from_hex(oid_hex) else { return ParsedDiff {} }
+    let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff {} }
+    let store = lib.open_store(repo.common) catch { lib.Pass {} => return ParsedDiff {} }
+    defer lib.close_store(move store)
+    let c = lib.read_commit(mut store, oid) catch { lib.Pass {} => return ParsedDiff {} }
+    let msg = commit_full_message(c.text)
+    let (author_name, author_date) = commit_author_info(c.text)
+    let out = ParsedDiff {}
+    out.lines.push(DiffLine { kind: .FileHeader, text: "commit ${oid.hex()}" })
+    out.lines.push(DiffLine { kind: .Note, text: "Author: $author_name" })
+    out.lines.push(DiffLine { kind: .Note, text: "Date:   $author_date" })
+    out.lines.push(DiffLine { kind: .Note, text: "" })
+    for ml in msg.lines() {
+        out.lines.push(DiffLine { kind: .Note, text: "    $ml" })
+    }
+    out.lines.push(DiffLine { kind: .Note, text: "" })
+
+    let parent_tree: Option<lib.Oid> = if c.parents.len() > 0 {
+        try { Option<lib.Oid>.Some(lib.read_commit(mut store, c.parents[0])?.tree) } catch { lib.Pass {} => .None }
+    } else {
+        .None
+    }
+    let changes = lib.Changes.new()
+    try {
+        lib.compare_trees(mut store, parent_tree, .Some(c.tree), b"", [], mut changes)?
+    } catch {
+        lib.Pass {} => return out,
+    }
+    let max_files = std.num.min(changes.list.len(), 20)
+    for i in 0..max_files {
+        let ch = changes.list[i]
+        let p = std.text.from_utf8_lossy(changes.name(i))
+        if looks_binary_path(p) {
+            out.lines.push(DiffLine { kind: .FileHeader, text: "diff --git a/$p b/$p" })
+            out.lines.push(DiffLine { kind: .Note, text: "Binary files differ" })
+            continue
+        }
+        let old_b = if ch.old.mode != 0 { read_blob_bytes(mut store, ch.old.id) } else { [] }
+        let new_b = if ch.new.mode != 0 { read_blob_bytes(mut store, ch.new.id) } else { [] }
+        if old_b.len() > MAX_PREVIEW_BLOB_BYTES || new_b.len() > MAX_PREVIEW_BLOB_BYTES {
+            out.lines.push(DiffLine { kind: .FileHeader, text: "diff --git a/$p b/$p" })
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview" })
+            continue
+        }
+        let fd = diff_bytes_in_process(p, old_b, new_b, context_lines)
+        out.added_count += fd.added_count
+        out.removed_count += fd.removed_count
+        for l in fd.lines {
+            out.lines.push(l.clone())
+        }
+    }
+    if changes.list.len() > max_files {
+        out.lines.push(DiffLine { kind: .Note, text: "... (${changes.list.len() - max_files} more files omitted)" })
+    }
+    out
+}
+
+/// Runs a `git` subprocess (only for mutations, network ops, and rare commands) and logs it.
+pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) -> (i32, str, str) needs { std.sys.Process } {
+    let label = "git ${std.text.join(args, " ")}"
+    let cmd = std.sys.Command {
+        program: "git",
+        args: args.clone(),
+        cwd: repo_root.clone(),
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 30_000_000_000,
+    }
+    let res = try {
+        std.sys.run_bytes(cmd, 2_097_152)?
+    } catch {
+        std.sys.IoError { .. } => {
+            log.push(CommandLogEntry { command: label, exit_code: -1, elapsed_ms: 0, output: "failed to spawn git" })
+            return (-1, "", "failed to spawn git")
+        }
+    }
+    let code: i32 = match res.status {
+        .Code { code: c } => c.to_i32(),
+        _ => -1,
+    }
+    let out_s = std.text.from_utf8_lossy(res.stdout)
+    let err_s = std.text.from_utf8_lossy(res.stderr)
+    let combined = if !err_s.is_empty() { err_s.clone() } else { out_s.clone() }
+    log.push(CommandLogEntry {
+        command: label,
+        exit_code: code,
+        elapsed_ms: res.elapsed_ms,
+        output: clip_text(combined.trim().clone(), 400),
+    })
+    if log.len() > 200 {
+        let _ = try { log.remove(0)? } catch { std.NotFound { .. } => CommandLogEntry { command: "", exit_code: 0, elapsed_ms: 0, output: "" } }
+    }
+    (code, out_s, err_s)
+}
+
+/// Applies a patch via `git apply` (used for single-hunk / single-line staging and discarding).
+pub fn apply_patch(repo_root: str, patch: str, cached: bool, reverse: bool, mut log: Vec<CommandLogEntry>) -> (bool, str) needs { std.sys.Process, std.sys.Fs } {
+    let tmp_path = "$repo_root/.git/.bliggity_patch.tmp"
+    try {
+        std.sys.write_text(tmp_path, patch)?
+    } catch {
+        std.sys.IoError { .. } => return (false, "could not write temp patch"),
+    }
+    let args: Vec<str> = ["apply", "--unidiff-zero"]
+    if cached { args.push("--cached") }
+    if reverse { args.push("--reverse") }
+    args.push(tmp_path.clone())
+    let (code, _, err) = run_git(repo_root, args, mut log)
+    let rm_ok = try {
+        std.sys.Fs.remove(tmp_path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !rm_ok {
+        log.push(CommandLogEntry { command: "rm $tmp_path", exit_code: -1, elapsed_ms: 0, output: "failed to remove temp patch" })
+    }
+    (code == 0, err)
+}
+
+/// Smart push: tries `git push`; on non-fast-forward rejection, offers `--force-with-lease`.
+pub fn push_smart(repo_root: str, mut log: Vec<CommandLogEntry>) -> (bool, bool, str) needs { std.sys.Process } {
+    let (code, out, err) = run_git(repo_root, ["push"], mut log)
+    if code == 0 { return (true, false, out) }
+    let rejected = contains_icase(err, "non-fast-forward") || contains_icase(err, "fetch first") || contains_icase(err, "rejected")
+    (false, rejected, err)
+}
+
+/// Loads recent repository paths from `~/.bliggity_recent` (one path per line).
+pub fn load_recent_repos() -> Vec<RecentRepo> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { return [] }
+    let txt = try { std.sys.Fs.read_text("$home/.bliggity_recent")? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    let out: Vec<RecentRepo> = []
+    for raw in txt.lines() {
+        let p = raw.trim()
+        if p.is_empty() || !(try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }) { continue }
+        out.push(RecentRepo { path: p.clone(), name: basename_of(p) })
+    }
+    out
+}
+
+/// Saves a repo path to the top of `~/.bliggity_recent`.
+pub fn record_recent_repo(path: str) needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() || path.is_empty() { return }
+    let existing = load_recent_repos()
+    let lines: Vec<str> = [path.clone()]
+    for r in existing {
+        if !r.path.eq(path) && lines.len() < 20 {
+            lines.push(r.path.clone())
+        }
+    }
+    let wrote = try {
+        std.sys.write_text("$home/.bliggity_recent", std.text.join(lines, "\n"))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = wrote
+}
+
+/// Changes process working directory (used when switching repos via `ctrl+r`).
+pub fn change_dir(path: str) -> bool needs { lib.ReadSys } {
+    try {
+        lib.ReadSys.chdir(lib.c_path(path))? == 0
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+// --------------------------------------------------------------------------
+// Internal helpers (100% pure Blood over `maria-rcks/bit`)
+// --------------------------------------------------------------------------
+
+priv fn exists_quiet(p: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn detect_repo_state(git_dir: str) -> RepoState needs { std.sys.Fs } {
+    if exists_quiet("$git_dir/rebase-merge") || exists_quiet("$git_dir/rebase-apply") {
+        .Rebasing
+    } else if exists_quiet("$git_dir/MERGE_HEAD") {
+        .Merging
+    } else if exists_quiet("$git_dir/CHERRY_PICK_HEAD") {
+        .CherryPicking
+    } else if exists_quiet("$git_dir/REVERT_HEAD") {
+        .Reverting
+    } else if exists_quiet("$git_dir/BISECT_LOG") {
+        .Bisecting
+    } else {
+        .Clean
+    }
+}
+
+priv fn basename_of(path: str) -> str {
+    let trimmed: str = if path.len() > 1 && path.ends_with("/") { path[0..path.len() - 1].clone() } else { path.clone() }
+    let parts = trimmed.split("/")
+    if parts.len() == 0 { return trimmed }
+    let last = parts[parts.len() - 1]
+    if last.is_empty() { trimmed } else { last.clone() }
+}
+
+priv fn add_decoration(mut m: Map<str, Vec<str>>, oid: str, label: str) {
+    if m.lookup(oid) is .Some(xs) {
+        xs.push(label.clone())
+        m.insert(oid.clone(), xs)
+    } else {
+        m.insert(oid.clone(), [label.clone()])
+    }
+}
+
+priv fn looks_binary_path(p: str) -> bool {
+    let low = ascii_lower_str(p)
+    low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".gif")
+        || low.ends_with(".webp") || low.ends_with(".mp4") || low.ends_with(".mov") || low.ends_with(".webm")
+        || low.ends_with(".zip") || low.ends_with(".tar") || low.ends_with(".gz") || low.ends_with(".xz")
+        || low.ends_with(".pdf") || low.ends_with(".wasm") || low.ends_with(".so") || low.ends_with(".o")
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    let raw: [u8] = s
+    for c in raw {
+        b.push_byte(ascii_lower(c))
+    }
+    b.to_str() ?? ""
+}
+
+priv fn read_blob_bytes(mut store: lib.Store, oid: lib.Oid) -> Vec<u8> needs { std.os.Libc } {
+    let obj = lib.read_object(mut store, oid) catch { lib.Pass {} => return [] }
+    if obj.kind is .Blob { obj.data } else { [] }
+}
+
+priv fn find_blob_in_commit(mut store: lib.Store, commit_oid: lib.Oid, path: str) -> Option<lib.Oid> needs { std.os.Libc } {
+    let c = lib.read_commit(mut store, commit_oid) catch { lib.Pass {} => return .None }
+    find_blob_in_tree(mut store, c.tree, path)
+}
+
+priv fn find_blob_in_tree(mut store: lib.Store, tree_oid: lib.Oid, path: str) -> Option<lib.Oid> needs { std.os.Libc } {
+    let parts = path.split("/")
+    let cur = tree_oid
+    for pi in 0..parts.len() {
+        let target: [u8] = parts[pi]
+        let is_last = pi + 1 == parts.len()
+        let raw = store.tree(cur) catch { lib.Pass {} => return .None }
+        let at: u64 = 0
+        let matched: Option<(u32, lib.Oid)> = .None
+        while at < raw.len() {
+            let sp = std.bytes.find_byte(raw, at, raw.len(), ' ')
+            if sp >= raw.len() { break }
+            let nul = std.bytes.find_byte(raw, sp + 1, raw.len(), 0)
+            if nul + 21 > raw.len() { break }
+            let name = raw[sp + 1..nul]
+            if std.bytes.eq(name, target) {
+                let mode = parse_octal_mode(raw[at..sp])
+                let id = lib.Oid.at(raw, nul + 1) catch { lib.Pass {} => return .None }
+                matched = .Some((mode, id))
+                break
+            }
+            at = nul + 21
+        }
+        let .Some((mode, id)) = matched else { return .None }
+        if is_last { return .Some(id) }
+        if mode != 0x4000 { return .None }
+        cur = id
+    }
+    .None
+}
+
+priv fn parse_octal_mode(b: [u8]) -> u32 {
+    let v: u32 = 0
+    for c in b {
+        if c >= '0' && c <= '7' {
+            v = (v << 3) | (c - '0').to_u32()
+        }
+    }
+    v
+}
+
+priv fn commit_ts_subject(mut store: lib.Store, id: lib.Oid) -> (u64, str) needs { std.os.Libc } {
+    let c = lib.read_commit(mut store, id) catch { lib.Pass {} => return (0, "") }
+    (c.date, commit_subject(c.text))
+}
+
+priv fn tag_ts_subject(mut store: lib.Store, id: lib.Oid) -> (u64, str) needs { std.os.Libc } {
+    let obj = lib.read_object(mut store, id) catch { lib.Pass {} => return (0, "") }
+    match obj.kind {
+        .Commit => {
+            let c = lib.parse_commit(id, obj.data) catch { lib.Pass {} => return (0, "") }
+            (c.date, commit_subject(c.text))
+        }
+        .Tag => {
+            let txt = std.text.from_utf8_lossy(obj.data)
+            let msg = after_blank_line(txt)
+            let first = msg.trim().lines()
+            let subj = if first.len() > 0 { first[0].clone() } else { "" }
+            (0, subj)
+        }
+        _ => (0, ""),
+    }
+}
+
+priv fn commit_subject(raw: [u8]) -> str {
+    let txt = std.text.from_utf8_lossy(raw)
+    let body = after_blank_line(txt).trim()
+    let lines = body.lines()
+    if lines.len() > 0 { lines[0].trim().clone() } else { "" }
+}
+
+priv fn commit_full_message(raw: [u8]) -> str {
+    let txt = std.text.from_utf8_lossy(raw)
+    after_blank_line(txt).trim().clone()
+}
+
+priv fn commit_author_info(raw: [u8]) -> (str, str) {
+    let txt = std.text.from_utf8_lossy(raw)
+    for line in txt.lines() {
+        if line.is_empty() { break }
+        if line.starts_with("author ") {
+            let rest = line[7..line.len()]
+            let close = rest.find(">") catch { std.NotFound { .. } => return (rest.clone(), "") }
+            let who = rest[0..close + 1].clone()
+            let after = rest[close + 1..rest.len()].trim()
+            let parts = after.split(" ")
+            let ts: u64 = if parts.len() > 0 {
+                std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            } else { 0 }
+            let date_s = if ts > 0 { format_timestamp_utc(ts) } else { "" }
+            return (who, date_s)
+        }
+    }
+    ("", "")
+}
+
+priv fn after_blank_line(txt: str) -> str {
+    let idx = txt.find("\n\n") catch { std.NotFound { .. } => return "" }
+    txt[idx + 2..txt.len()].clone()
+}
+
+priv fn extract_remotes(cfg: lib.Config, remote_refs: lib.Refs) -> Vec<Remote> {
+    let map: Map<str, Remote> = Map.new()
+    for s in cfg.settings {
+        let sec = std.text.from_utf8_lossy(cfg.section(s))
+        if !eq_icase(sec, "remote") { continue }
+        let sub = std.text.from_utf8_lossy(cfg.sub(s))
+        if sub.is_empty() { continue }
+        let k = std.text.from_utf8_lossy(cfg.key(s))
+        let val = match cfg.value(s) { .Some(v) => std.text.from_utf8_lossy(v), .None => "" }
+        let r = map.lookup(sub) ?? Remote { name: sub.clone() }
+        if eq_icase(k, "url") { r.fetch_url = val.clone() }
+        else if eq_icase(k, "pushurl") { r.push_url = val.clone() }
+        map.insert(sub, r)
+    }
+    for ri in 0..remote_refs.list.len() {
+        let full = std.text.from_utf8_lossy(remote_refs.name(ri))
+        if !full.starts_with("refs/remotes/") { continue }
+        let rest = full[13..full.len()]
+        let slash = rest.find("/") catch { std.NotFound { .. } => continue }
+        let rname = rest[0..slash].clone()
+        if !map.contains(rname) {
+            map.insert(rname.clone(), Remote { name: rname })
+        }
+    }
+    let out: Vec<Remote> = []
+    let keys = map.keys_view()
+    for k in keys {
+        if map.lookup(k) is .Some(r) {
+            out.push(r)
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.name, b.name) }
+    out
+}
+
+priv fn walk_commits(mut store: lib.Store, head: lib.Oid, limit: u64, decorations: Map<str, Vec<str>>, unpushed: Set<lib.Oid>) -> Vec<Commit> needs { std.os.Libc } {
+    let out: Vec<Commit> = []
+    let seen: Set<lib.Oid> = Set.new()
+    let frontier: Vec<(u64, lib.Oid)> = []
+    let hc = lib.read_commit(mut store, head) catch { lib.Pass {} => return out }
+    seen.insert(head)
+    frontier.push((hc.date, head))
+
+    while frontier.len() > 0 && out.len() < limit {
+        // Pick the newest commit in the frontier (simple max-scan keeps frontier tiny & fast).
+        let best_i: u64 = 0
+        for i in 1..frontier.len() {
+            if frontier[i].0 > frontier[best_i].0 { best_i = i }
+        }
+        let (_, cur_id) = try { frontier.remove(best_i)? } catch { std.NotFound { .. } => break }
+        let c = lib.read_commit(mut store, cur_id) catch { lib.Pass {} => continue }
+        let hex = cur_id.hex()
+        let parents: Vec<str> = []
+        for p in c.parents {
+            parents.push(p.hex())
+            if !seen.contains(p) {
+                seen.insert(p)
+                let pc_date = (try { lib.read_commit(mut store, p)?.date } catch { lib.Pass {} => 0 })
+                frontier.push((pc_date, p))
+            }
+        }
+        let (author_full, date_s) = commit_author_info(c.text)
+        let lt_pos: Option<u64> = try { .Some(author_full.find("<")?) } catch { std.NotFound { .. } => .None }
+        let gt_pos: Option<u64> = try { .Some(author_full.find(">")?) } catch { std.NotFound { .. } => .None }
+        let author_name = match lt_pos {
+            .Some(pos) => author_full[0..pos].trim().clone(),
+            .None => author_full.clone(),
+        }
+        let email = match (lt_pos, gt_pos) {
+            (.Some(l), .Some(r)) if r > l + 1 => author_full[l + 1..r].clone(),
+            _ => "",
+        }
+        let refs = decorations.lookup(hex) ?? []
+        out.push(Commit {
+            hash: hex.clone(),
+            short_hash: short_hash_of(hex),
+            parents,
+            subject: commit_subject(c.text),
+            author: author_name.clone(),
+            email,
+            date: date_s,
+            timestamp: c.date,
+            unpushed: unpushed.contains(cur_id),
+            is_head: cur_id == head,
+            refs,
+            author_color: author_color_index(author_name),
+        })
+    }
+    out
+}
+
+priv fn collect_unpushed(mut store: lib.Store, head: lib.Oid, upstream: lib.Oid, mut out: Set<lib.Oid>, cap: u64) needs { std.os.Libc } {
+    let stack: Vec<lib.Oid> = [head]
+    while stack.len() > 0 && out.len() < cap {
+        let cur = stack.pop() catch { std.NotFound { .. } => break }
+        if cur == upstream || out.contains(cur) { continue }
+        out.insert(cur)
+        let c = lib.read_commit(mut store, cur) catch { lib.Pass {} => continue }
+        for p in c.parents {
+            if p != upstream && !out.contains(p) {
+                stack.push(p)
+            }
+        }
+    }
+}
+
+priv fn load_stashes_in_process(common: str) -> Vec<StashEntry> needs { std.sys.Fs } {
+    let out: Vec<StashEntry> = []
+    let p = "$common/logs/refs/stash"
+    if !exists_quiet(p) { return out }
+    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
+    let lines = txt.lines()
+    // Stash reflog is oldest-first; stash@{0} is the last line.
+    let idx: u64 = 0
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let line = lines[i].trim()
+        if line.is_empty() { continue }
+        let tab = line.find("\t") catch { std.NotFound { .. } => continue }
+        let msg = line[tab + 1..line.len()].trim().clone()
+        let meta_part: str = line[0..tab].clone()
+        let meta = meta_part.split(" ")
+        let hash = if meta.len() >= 2 { meta[1].clone() } else { "" }
+        out.push(StashEntry { index: idx, name: "stash@{$idx}", message: msg, hash })
+        idx += 1
+    }
+    out
+}
+
+priv fn load_ignore_patterns(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = [".git"]
+    let p = "$root/.gitignore"
+    if !exists_quiet(p) { return out }
+    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
+    for raw in txt.lines() {
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") || l.starts_with("!") { continue }
+        let cleaned = if l.ends_with("/") { l[0..l.len() - 1].clone() } else { l.clone() }
+        let no_lead = if cleaned.starts_with("/") { cleaned[1..cleaned.len()].clone() } else { cleaned }
+        if !no_lead.is_empty() { out.push(no_lead) }
+    }
+    out
+}
+
+priv fn is_ignored(rel: str, name: str, patterns: Vec<str>) -> bool {
+    for pat in patterns {
+        if pat.eq(name) || pat.eq(rel) { return true }
+        if pat.starts_with("*.") {
+            let ext = pat[1..pat.len()]
+            if name.ends_with(ext) { return true }
+        } else if rel.starts_with("$pat/") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn scan_untracked(root: str, rel_dir: str, tracked: Set<str>, ignored: Vec<str>, mut out: Vec<str>, limit: u64) needs { std.sys.Fs } {
+    if out.len() >= limit { return }
+    let full_dir = if rel_dir.is_empty() { root.clone() } else { "$root/$rel_dir" }
+    let entries = try { std.sys.Fs.list(full_dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        if out.len() >= limit { return }
+        if e.name.eq(".git") || e.name.eq(".") || e.name.eq("..") { continue }
+        let rel = if rel_dir.is_empty() { e.name.clone() } else { "$rel_dir/${e.name}" }
+        if is_ignored(rel, e.name, ignored) { continue }
+        if e.kind is .Dir {
+            scan_untracked(root, rel, tracked, ignored, mut out, limit)
+        } else if !tracked.contains(rel) {
+            out.push(rel)
+        }
+    }
+}

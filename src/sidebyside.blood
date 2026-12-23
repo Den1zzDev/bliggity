@@ -1,0 +1,126 @@
+/// Side-by-side aligned diff rows with old/new line numbers and word-level change spans.
+namespace bliggity
+
+@derive(Copy, Eq, Show)
+pub enum SbsRowKind {
+    FileHeader
+    HunkHeader
+    Context
+    Changed
+    Added
+    Removed
+    Note
+}
+
+pub struct SbsRow {
+    pub kind: SbsRowKind
+    pub old_lineno: u64 = 0
+    pub new_lineno: u64 = 0
+    pub old_text: str = ""
+    pub new_text: str = ""
+    pub old_spans: Vec<WordSpan> = []
+    pub new_spans: Vec<WordSpan> = []
+    pub hunk_index: Option<u64> = .None
+}
+
+/// Converts a `ParsedDiff` into aligned side-by-side rows with word-level diffs for paired changes.
+pub fn build_side_by_side(d: ParsedDiff) -> Vec<SbsRow> {
+    let out: Vec<SbsRow> = []
+    let i: u64 = 0
+    let n = d.lines.len()
+    while i < n {
+        let ln = d.lines[i]
+        match ln.kind {
+            .FileHeader => {
+                out.push(SbsRow { kind: .FileHeader, old_text: ln.text.clone(), new_text: ln.text.clone() })
+                i += 1
+            }
+            .HunkHeader => {
+                out.push(SbsRow {
+                    kind: .HunkHeader,
+                    old_text: ln.text.clone(),
+                    new_text: ln.text.clone(),
+                    old_lineno: ln.old_lineno,
+                    new_lineno: ln.new_lineno,
+                    hunk_index: ln.hunk_index,
+                })
+                i += 1
+            }
+            .Context => {
+                let txt = if ln.text.len() > 0 { ln.text[1..ln.text.len()].clone() } else { "" }
+                out.push(SbsRow {
+                    kind: .Context,
+                    old_lineno: ln.old_lineno,
+                    new_lineno: ln.new_lineno,
+                    old_text: txt.clone(),
+                    new_text: txt,
+                    hunk_index: ln.hunk_index,
+                })
+                i += 1
+            }
+            .Removed => {
+                let rem_start = i
+                while i < n && d.lines[i].kind is .Removed { i += 1 }
+                let add_start = i
+                while i < n && d.lines[i].kind is .Added { i += 1 }
+                let rem_cnt = add_start - rem_start
+                let add_cnt = i - add_start
+                let pairs = std.num.max(rem_cnt, add_cnt)
+                for p in 0..pairs {
+                    let has_old = p < rem_cnt
+                    let has_new = p < add_cnt
+                    if has_old && has_new {
+                        let o = d.lines[rem_start + p]
+                        let nw = d.lines[add_start + p]
+                        let otxt = if o.text.len() > 0 { o.text[1..o.text.len()].clone() } else { "" }
+                        let ntxt = if nw.text.len() > 0 { nw.text[1..nw.text.len()].clone() } else { "" }
+                        let wd = compute_word_diff(otxt, ntxt)
+                        out.push(SbsRow {
+                            kind: .Changed,
+                            old_lineno: o.old_lineno,
+                            new_lineno: nw.new_lineno,
+                            old_text: otxt,
+                            new_text: ntxt,
+                            old_spans: wd.old_spans,
+                            new_spans: wd.new_spans,
+                            hunk_index: o.hunk_index,
+                        })
+                    } else if has_old {
+                        let o = d.lines[rem_start + p]
+                        let otxt = if o.text.len() > 0 { o.text[1..o.text.len()].clone() } else { "" }
+                        out.push(SbsRow {
+                            kind: .Removed,
+                            old_lineno: o.old_lineno,
+                            old_text: otxt,
+                            hunk_index: o.hunk_index,
+                        })
+                    } else {
+                        let nw = d.lines[add_start + p]
+                        let ntxt = if nw.text.len() > 0 { nw.text[1..nw.text.len()].clone() } else { "" }
+                        out.push(SbsRow {
+                            kind: .Added,
+                            new_lineno: nw.new_lineno,
+                            new_text: ntxt,
+                            hunk_index: nw.hunk_index,
+                        })
+                    }
+                }
+            }
+            .Added => {
+                let ntxt = if ln.text.len() > 0 { ln.text[1..ln.text.len()].clone() } else { "" }
+                out.push(SbsRow {
+                    kind: .Added,
+                    new_lineno: ln.new_lineno,
+                    new_text: ntxt,
+                    hunk_index: ln.hunk_index,
+                })
+                i += 1
+            }
+            .Note => {
+                out.push(SbsRow { kind: .Note, old_text: ln.text.clone(), hunk_index: ln.hunk_index })
+                i += 1
+            }
+        }
+    }
+    out
+}
