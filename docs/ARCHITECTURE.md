@@ -30,7 +30,7 @@
 
 ## Why reads are 0-subprocess
 
-Upstream `ziggity` shells out to `git` for both reads and writes (~20 processes on initial load, ~37 over 10 s idle on this machine). `bliggity` vendors `vendor/bit/lib/` (40 files from `maria-rcks/bit`) directly in-process:
+Upstream `ziggity` shells out to `git` for both reads and writes (~20 processes on initial load, ~38 over 10 s idle on this machine). `bliggity` vendors `vendor/bit/lib/` (40 files from `maria-rcks/bit`) directly in-process:
 
 - Repository discovery (`lib.open_repo`) and config parsing (`repo.config`).
 - Pack + loose object store (`lib.open_store`, `lib.read_object`, `lib.tree_of`, annotated tag peeling via `peel_to_commit`).
@@ -58,7 +58,7 @@ The host loop gates animation strictly:
 3. Both backends compile shards in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full`:
    - **System musl** (`/usr/lib/x86_64-linux-musl`): links directly with `clang -Os -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,norelro -Wl,-z,noseparate-code`.
    - **`zig` bundled musl** (fallback when system musl is absent): performs cross-module LTO with `clang -Os -flto=full -fuse-ld=lld -r -nostdlib` into one ELF object, then links statically with `zig cc -target x86_64-linux-musl -static -Os -s -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,norelro`.
-4. Result on Linux `x86_64` (via `zig` path): `1,979,952 B` (`1.9 MiB`), `0` dynamic libraries.
+4. Result on Linux `x86_64` (via `zig` path): `1,982,704 B` (`1.9 MiB`), `0` dynamic libraries.
 
 ## Known architectural limits
 

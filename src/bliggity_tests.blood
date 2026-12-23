@@ -348,5 +348,42 @@ test "apply_patch_bytes handles untracked, CRLF, and linked worktrees" {
         let (wok, werr) = apply_patch_bytes(wt_snap.summary.root, wt_snap.summary.git_dir, wpatch, true, false, mut log)
         if !wok { dbg(werr) }
         assert wok
+
+        // 4. Single-line unstage on a staged new file (must emit modification header)
+        assert change_dir(dir)
+        std.sys.write_text("$dir/multi_new.txt", "first\nsecond\nthird\n")?
+        let (arc, _, _) = run_git(dir, ["add", "--", "multi_new.txt"], mut log)
+        assert arc == 0
+        let sd = load_file_diff_in_process("multi_new.txt", true, false, 3)
+        assert sd.is_new_file
+        // Pick the "+second" line inside the hunk
+        let target_idx: u64 = 0
+        for li in 0..sd.lines.len() {
+            if sd.lines[li].text == "+second" { target_idx = li; break }
+        }
+        assert target_idx > 0
+        let .Some(lpatch) = build_line_patch_bytes(sd, target_idx, true) else { fail std.NotFound {} }
+        let (lok, lerr) = apply_patch_bytes(snap.summary.root, snap.summary.git_dir, lpatch, true, true, mut log)
+        if !lok { dbg(lerr) }
+        assert lok
+
+        // 5. Staging-view discard on untracked file routes to ConfirmDiscard instead of deleting
+        std.sys.write_text("$dir/keep_me.txt", "do not delete without prompt\n")?
+        let app = App.open()?
+        app.focus = .Files
+        let vis = app.visible_files()
+        let keep_i: u64 = 0
+        for fi in 0..vis.len() {
+            if vis[fi].path == "keep_me.txt" { keep_i = fi; break }
+        }
+        app.file_sel = keep_i
+        app.staging_mode = true
+        app.staging_staged = false
+        app.refresh_diff()
+        app.handle_key('d', 0)
+        assert app.modal is .ConfirmDiscard
+        assert app.confirm_flag
+        assert app.confirm_target == "keep_me.txt"
+        assert std.sys.Fs.exists("$dir/keep_me.txt")?
     }
 }

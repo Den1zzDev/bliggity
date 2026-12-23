@@ -8,28 +8,28 @@ Both tools were measured on the `ziggity` repository (`e0d7f269`) using upstream
 
 | Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
 | --- | ---: | ---: |
-| Binary size | **1.9 MiB** (`1,979,952 B`) | 2.4 MiB (`2,464,360 B`) |
+| Binary size | **1.9 MiB** (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) |
 | Dynamic libraries linked | **0** (static musl) | 0 (static) |
-| Process startup (median of 30) | **0.119 ms** | 0.198 ms |
+| Process startup (median of 30) | **0.130 ms** | 0.189 ms |
 | Git subprocesses to load repo | **0** | 20 |
-| Peak git processes in parallel | **0** | 7 |
+| Peak git processes in parallel | **0** | 6 |
 | Network during load | **none** | none |
-| Resident memory once settled (median) | **3.14 MiB** | 13.00 MiB |
-| Peak resident memory (median of per-run peaks) | **5.74 MiB** | 13.00 MiB |
-| Git subprocesses over 10 s idle | **0** | 37 |
+| Resident memory once settled (median) | **3.14 MiB** | 13.18 MiB |
+| Peak resident memory (median of per-run peaks) | **4.88 MiB** | 15.12 MiB |
+| Git subprocesses over 10 s idle | **0** | 38 |
 | Own CPU time over 10 s | **0 ms** | 0 ms |
-| Total CPU including git children | **0 ms** | 214.2 ms |
+| Total CPU including git children | **0 ms** | 195.1 ms |
 
-Per-run RSS peaks across the 3 repetitions: `bliggity` (`4.59`, `5.74`, `5.89 MiB`) vs `ziggity` (`11.86`, `14.42`, `13.00 MiB`).
+Per-run RSS peaks across the 3 repetitions: `bliggity` (`3.98`, `8.44`, `4.88 MiB`) vs `ziggity` (`13.23`, `15.12`, `16.90 MiB`).
 
 Note the workload difference: during the 10-second idle window, upstream `ziggity` runs a background `git fetch --all` (~3 s after startup) and polls refs every 2 s. `bliggity` does not auto-fetch or poll in the background in `0.1.0`, so its idle subprocess and child CPU counts stay at zero. Even on the initial load burst alone (before any fetch), `bliggity` spawns `0` git processes versus `ziggity`'s `20`.
 
 ## Where `bliggity` wins
 
 - **In-process reads via `maria-rcks/bit`**: Loading status, branches, tags, remotes, commits, stashes, and diffs never spawns `git`.
-- **Smaller static binary**: `1,979,952 B` vs `2,464,360 B` on the same Linux `x86_64` host.
-- **Faster startup**: `0.119 ms` vs `0.198 ms` median `--version`.
-- **Lower memory**: `3.14 MiB` settled / `5.74 MiB` median peak vs `13.00 MiB` / `13.00 MiB`.
+- **Smaller static binary**: `1,982,704 B` vs `2,464,360 B` on the same Linux `x86_64` host.
+- **Faster startup**: `0.130 ms` vs `0.189 ms` median `--version`.
+- **Lower memory**: `3.14 MiB` settled / `4.88 MiB` median peak vs `13.18 MiB` / `15.12 MiB`.
 - **Zero-dependency Blood TUI stack**: Built on `pkg/tui` and `pkg/terminal` with no C UI library.
 
 ## Where upstream `ziggity` is ahead

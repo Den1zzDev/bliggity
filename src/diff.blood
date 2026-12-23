@@ -396,15 +396,33 @@ pub fn build_line_patch_bytes(d: ParsedDiff, line_idx: u64, reverse: bool) -> Op
         }
     }
     let out = std.bytes.Bytes.new()
-    for hl in d.header_lines {
-        out.push_str(hl)
-        out.push_byte('\n')
+    if reverse && d.is_new_file && old_cnt > 0 {
+        // Reversing a single line from a staged new file leaves the remaining lines
+        // in the index, so emit a normal modification header instead of `new file mode`.
+        let file_path = extract_new_file_path(d.header_lines)
+        out.push_str("diff --git a/$file_path b/$file_path\n")
+        out.push_str("--- a/$file_path\n")
+        out.push_str("+++ b/$file_path\n")
+    } else {
+        for hl in d.header_lines {
+            out.push_str(hl)
+            out.push_byte('\n')
+        }
     }
     let os = if old_cnt == 0 { 0u64 } else { h.old_start }
     let ns = if new_cnt == 0 { 0u64 } else { h.new_start }
     out.push_str("@@ -$os,$old_cnt +$ns,$new_cnt @@\n")
     out.push_bytes(body.view_of())
     .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn extract_new_file_path(headers: [str]) -> str {
+    for hl in headers {
+        if hl.starts_with("+++ b/") {
+            return hl[6..hl.len()].clone()
+        }
+    }
+    ""
 }
 
 /// String wrapper for single-line patch generation.

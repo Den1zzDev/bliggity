@@ -26,14 +26,14 @@ Note that `bench.py`'s `--ziggity` slot holds `bliggity` and `--lazygit` holds u
 
 ## Snapshot
 
-[results.json](results.json) records the 2026-12-23 Linux `x86_64` run comparing the final `bliggity 0.1.0` (`1,979,952 B`, static musl) against `ziggity 0.77.0-dev` (`2,464,360 B`, static `ReleaseSafe`):
+[results.json](results.json) records the 2026-12-23 Linux `x86_64` run comparing the final `bliggity 0.1.0` (`1,982,704 B`, static musl) against `ziggity 0.77.0-dev` (`2,464,360 B`, static `ReleaseSafe`):
 
-- Binary size: `1.9 MiB` (`1,979,952 B`) vs `2.4 MiB` (`2,464,360 B`)
+- Binary size: `1.9 MiB` (`1,982,704 B`) vs `2.4 MiB` (`2,464,360 B`)
 - Dynamic libraries: `0` vs `0`
-- Startup median (30 runs): `0.119 ms` vs `0.198 ms`
+- Startup median (30 runs): `0.130 ms` vs `0.189 ms`
 - Git subprocesses to load repo: `0` vs `20`
-- Peak parallel git processes: `0` vs `7`
-- Settled RSS (median): `3.14 MiB` vs `13.00 MiB`
-- Peak RSS (median of per-run peaks): `5.74 MiB` (`4.59`–`5.89 MiB`) vs `13.00 MiB` (`11.86`–`14.42 MiB`)
-- Git subprocesses over 10 s idle: `0` vs `37`
-- Own CPU / total CPU over 10 s: `0 ms` / `0 ms` vs `0 ms` / `214.2 ms`
+- Peak parallel git processes: `0` vs `6`
+- Settled RSS (median): `3.14 MiB` vs `13.18 MiB`
+- Peak RSS (median of per-run peaks): `4.88 MiB` (`3.98`–`8.44 MiB`) vs `15.12 MiB` (`13.23`–`16.90 MiB`)
+- Git subprocesses over 10 s idle: `0` vs `38`
+- Own CPU / total CPU over 10 s: `0 ms` / `0 ms` vs `0 ms` / `195.1 ms`

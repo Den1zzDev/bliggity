@@ -285,6 +285,9 @@ pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os
                     .CommandLog => app.modal_scroll = step_index(app.modal_scroll, app.command_log.len(), delta),
                     .RecentRepos => app.modal_cursor = step_index(app.modal_cursor, app.recent_repos.len(), delta),
                     .RebasePlan => app.rebase_cursor = step_index(app.rebase_cursor, app.rebase_items.len(), delta),
+                    .ResetMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
+                    .StashMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
+                    .ConflictMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
                     _ => (),
                 }
                 true
@@ -541,6 +544,15 @@ priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib
 }
 
 priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if discard && !app.staging_staged {
+        let vis = app.visible_files()
+        if app.file_sel < vis.len() && !vis[app.file_sel].tracked {
+            app.confirm_target = vis[app.file_sel].path.clone()
+            app.confirm_flag = true
+            app.modal = .ConfirmDiscard
+            return
+        }
+    }
     if app.staging_cursor >= app.current_diff.lines.len() { return }
     let ln = app.current_diff.lines[app.staging_cursor]
     let patch_opt: Option<Vec<u8>> = match ln.kind {
@@ -750,6 +762,7 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
                 if app.confirm_flag {
                     try {
                         std.sys.Fs.remove("${app.summary.root}/$p")?
+                        app.staging_mode = false
                         app.set_toast("Removed untracked $p", false)
                     } catch {
                         std.sys.IoError { .. } => app.set_toast("Failed to remove $p", true),

@@ -516,7 +516,7 @@ priv fn draw_recent_repos_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
                 let bg = if i == app.modal_cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
                 let fg = if i == app.modal_cursor { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }
                 v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
-                    v.text_untrusted("${r.name}  ${r.path}", foreground: fg, background: bg)
+                    v.text_untrusted(single_line("${r.name}  ${r.path}"), foreground: fg, background: bg)
                 }
             }
         }
@@ -557,7 +557,7 @@ priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: s
 priv fn draw_confirm_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, msg: str) {
     v.overlay("ov_confirm", width: .fixed(60), height: .fixed(6), border: .Rounded, border_color: tui.Color.palette(p.warning), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
-            v.text(title, foreground: tui.Color.palette(p.warning), bold: true)
+            v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.warning), bold: true)
             v.text_untrusted(single_line(msg), foreground: tui.Color.palette(p.title))
         }
     }

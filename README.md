@@ -25,17 +25,17 @@ Lower is better on every row.
 
 | Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` | What it means |
 | --- | ---: | ---: | --- |
-| Binary size | **1.9 MiB** (`1,979,952 B`) | 2.4 MiB (`2,464,360 B`) | **20% smaller** static executable |
+| Binary size | **1.9 MiB** (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) | **20% smaller** static executable |
 | Dynamic libraries linked | **0** (static musl) | 0 (static) | Both ship zero runtime library deps |
-| Process startup (median of 30) | **0.119 ms** | 0.198 ms | **1.66x faster** `--version` floor |
+| Process startup (median of 30) | **0.130 ms** | 0.189 ms | **1.45x faster** `--version` floor |
 | Git subprocesses to load repo | **0** | 20 | Reads run in-process via `maria-rcks/bit` |
-| Peak git processes in parallel | **0** | 7 | No startup fork burst |
+| Peak git processes in parallel | **0** | 6 | No startup fork burst |
 | Network during load | **none** | none | Neither blocks startup on network |
-| Resident memory once settled (median) | **3.14 MiB** | 13.00 MiB | **4.1x lower** idle RSS |
-| Peak resident memory (median of per-run peaks) | **5.74 MiB** | 13.00 MiB | **2.3x lower** (per-run peaks: 4.59–5.89 vs 11.86–14.42 MiB) |
-| Git subprocesses over 10 s idle | **0** | 37 | Zero idle polling forks |
+| Resident memory once settled (median) | **3.14 MiB** | 13.18 MiB | **4.2x lower** idle RSS |
+| Peak resident memory (median of per-run peaks) | **4.88 MiB** | 15.12 MiB | **3.1x lower** (per-run peaks: 3.98–8.44 vs 13.23–16.90 MiB) |
+| Git subprocesses over 10 s idle | **0** | 38 | Zero idle polling forks |
 | Own CPU time over 10 s | **0 ms** | 0 ms | Both round below `ps`'s 10 ms granularity |
-| Total CPU including git children | **0 ms** | 214.2 ms | No child `git` CPU burned while idle |
+| Total CPU including git children | **0 ms** | 195.1 ms | No child `git` CPU burned while idle |
 
 ### Key takeaways
 
@@ -92,7 +92,7 @@ Full table (including modal keys and mouse wheel): [docs/keybindings.md](docs/ke
 - **No AI commit or PR drafting yet**: `config.blood` parses `ai.command` and `ai.commit.*`, but generation is not wired in `0.1.0`.
 - **No custom keybinding remapping or `command.<key>` execution yet**.
 - **No background auto-fetch or live reflog undo picker**: `ctrl+z` runs `git reset --soft HEAD@{1}`; fetch runs on `f`.
-- **No mouse click-to-focus or drag-to-copy**: Mouse wheel scrolling works across lists, staging, graph, and modals; `y` copies the active item via OSC 52.
+- **No mouse click-to-focus or drag-to-copy**: Mouse wheel scrolling works across lists, staging, graph, and modals (including Reset/Stash/Conflict menus); `y` copies the active item via OSC 52.
 - **No directory collapse key in tree view yet**: `` ` `` switches between flat and indented tree display; collapsing directories interactively is not wired yet.
 - **ASCII-only text input in modals/filters**: Modals accept printable ASCII (`32..126`) and do not handle bracketed paste (`Event.Paste`) yet.
 - **UTF-8 filenames assumed**: Index paths are decoded lossily via `from_utf8_lossy` when passed to `git` commands.
