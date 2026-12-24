@@ -48,6 +48,14 @@ Lower is better on every row.
 
 Linux `x86_64` packages are built for Arch, Debian/Ubuntu, and RPM distributions. Windows and macOS packages are not available yet.
 
+### Arch Linux (AUR)
+
+The [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package installs the static release binary, the man page and the license files:
+
+```sh
+paru -S bliggity-bin
+```
+
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```sh
