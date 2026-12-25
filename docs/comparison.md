@@ -1,26 +1,26 @@
 # Comparison between bliggity and upstream ziggity
 
-This page compares `bliggity 0.2.0` against upstream [simoarpe/ziggity](https://github.com/simoarpe/ziggity) (`0.77.0-dev` baseline at `e0d7f269afa0fd2df6a10750a8b71ba21502bded`). The table below records the `0.1.0` snapshot in [docs/bench/results.json](bench/results.json). `0.2.0` keeps the same zero-subprocess read architecture.
+This page compares `bliggity 0.2.0` (Blood `0.0.22`) against upstream [simoarpe/ziggity](https://github.com/simoarpe/ziggity) (`0.77.0-dev` baseline at `e0d7f269afa0fd2df6a10750a8b71ba21502bded`). The table below records the `0.2.0` snapshot in [docs/bench/results.json](bench/results.json) alongside the earlier `0.1.0` baseline so regressions stay visible.
 
 ## Benchmarks
 
 Both binaries ran on the `ziggity` repository using upstream `ziggity`'s `docs/bench/bench.py --reps 3 --window 10`. Sanitized raw output and binary SHA-256 hashes live in [docs/bench/results.json](bench/results.json).
 
-| Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
-| --- | ---: | ---: |
-| Binary size | 1.9 MiB (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) |
-| Dynamic libraries linked | 0 (static musl) | 0 (static) |
-| Process startup (median of 30) | 0.130 ms | 0.189 ms |
-| Git subprocesses to load repository | 0 | 20 |
-| Peak git processes in parallel | 0 | 6 |
-| Network during load | none | none |
-| Resident memory once settled (median) | 3.14 MiB | 13.18 MiB |
-| Peak resident memory (median of per-run peaks) | 4.88 MiB | 15.12 MiB |
-| Git subprocesses over 10 seconds idle | 0 | 38 |
-| Own CPU time over 10 seconds | 0 ms | 0 ms |
-| Total CPU including git children | 0 ms | 195.1 ms |
+| Metric | `bliggity 0.2.0` | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
+| --- | ---: | ---: | ---: |
+| Binary size | `2.33 MiB` (`2,442,008 B`) | `1.89 MiB` (`1,982,704 B`) | `2.35 MiB` (`2,464,360 B`) |
+| Dynamic libraries linked | 0 (static musl) | 0 (static musl) | 0 (static) |
+| Process startup (median of 30) | `0.109 ms` | `0.130 ms` | `0.171 ms` |
+| Git subprocesses to load repository | 0 | 0 | 20 |
+| Peak git processes in parallel | 0 | 0 | 6 |
+| Network during load | none | none | none |
+| Resident memory once settled (median) | `3.86 MiB` | `3.14 MiB` | `11.82 MiB` |
+| Peak resident memory (median of per-run peaks) | `7.39 MiB` | `4.88 MiB` | `11.82 MiB` |
+| Git subprocesses over 10 seconds idle | 0 | 0 | 34 |
+| Own CPU time over 10 seconds | `0 ms` | `0 ms` | `0 ms` |
+| Total CPU including git children | `0 ms` | `0 ms` | `168.9 ms` |
 
-On the local Linux `x86_64` build with Blood `0.0.22`, `bliggity` is `2,442,008 B` (`2.33 MiB`, `+50,984 B` vs Blood `0.0.20` `v0.2.0` at `2,391,024 B`, and `+459,304 B` / `+23.2%` vs `0.1.0`) with 0 dynamic libraries, still `22,352 B` smaller than upstream `ziggity`'s `2,464,360 B` binary. On the `bliggity` checkout (measured on `v0.2.0`/Blood `0.0.20`), settled RSS is `3.46 MiB` (`0.1.0` was `3.14 MiB` on the `ziggity` repo) with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU): PR badges load lazily when Branches opens, and background auto-fetch is opt-in (`auto_fetch_ms = 0`).
+Versus `0.1.0`, `--version` startup improved (`0.130 ms` to `0.109 ms`) and idle subprocess/CPU counts stayed at `0`. Binary size (`+459,304 B`, `+23.2%`), settled RSS (`+0.72 MiB`, `+22.9%`), and peak RSS (`+2.51 MiB`, `+51.4%`) regressed after adding interactive rebase, conflict resolution, background worker channels, auth, UTF-8 editing, mouse support, and Blood `0.0.22`. `bliggity 0.2.0` remains smaller (`-22,352 B`) and lower-memory (`3.86 MiB` vs `11.82 MiB` settled) than `ziggity 0.77.0-dev`.
 
 ## Where bliggity is ahead
 

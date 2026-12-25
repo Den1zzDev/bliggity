@@ -136,19 +136,20 @@ See [docs/AUTH.md](docs/AUTH.md) for details and upstream references studied.
 
 ## Benchmark and performance identity
 
-The [0.1.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`:
+The [0.2.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`, comparing `bliggity 0.2.0` (Blood `0.0.22`) against the byte-identical `ziggity 0.77.0-dev` binary from the `0.1.0` baseline:
 
-| Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
-| --- | ---: | ---: |
-| Binary size | 1.9 MiB (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) |
-| Dynamic libraries linked | 0 (static musl) | 0 (static) |
-| Process startup (median of 30) | 0.130 ms | 0.189 ms |
-| Git subprocesses to load repository | 0 | 20 |
-| Resident memory once settled | 3.14 MiB | 13.18 MiB |
-| Git subprocesses over 10 seconds idle | 0 | 38 |
-| Total CPU including git children over 10s idle | 0 ms | 195.1 ms |
+| Metric | `bliggity 0.2.0` | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
+| --- | ---: | ---: | ---: |
+| Binary size | `2.33 MiB` (`2,442,008 B`) | `1.89 MiB` (`1,982,704 B`) | `2.35 MiB` (`2,464,360 B`) |
+| Dynamic libraries linked | 0 (static musl) | 0 (static musl) | 0 (static) |
+| Process startup (median of 30) | `0.109 ms` | `0.130 ms` | `0.171 ms` |
+| Git subprocesses to load repository | 0 | 0 | 20 |
+| Resident memory once settled | `3.86 MiB` | `3.14 MiB` | `11.82 MiB` |
+| Peak resident memory (median of 3 runs) | `7.39 MiB` | `4.88 MiB` | `11.82 MiB` |
+| Git subprocesses over 10 seconds idle | 0 | 0 | 34 |
+| Total CPU including git children over 10s idle | `0 ms` | `0 ms` | `168.9 ms` |
 
-On the local Linux `x86_64` build with Blood `0.0.22`, `bliggity` compiles to a static musl binary of `2,442,008 B` (`2.33 MiB`) with 0 dynamic libraries (on Blood `0.0.20`, `v0.2.0` was `2,391,024 B` / `2.28 MiB` with `0.091 ms` to `0.159 ms` median `--version` startup across 30 Python `subprocess.run` runs and `3.46 MiB` idle RSS on the `bliggity` checkout). It keeps `0` `git` subprocesses on load and during idle (`0.0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`.
+`bliggity 0.2.0` keeps `0` `git` subprocesses on load and during idle (`0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`, and `--version` startup improved (`0.130 ms` to `0.109 ms`). Binary size (`+459,304 B`, `+23.2%`), settled RSS (`+0.72 MiB`, `+22.9%`), and peak RSS (`+2.51 MiB`, `+51.4%`) regressed versus `0.1.0` after adding interactive rebase, conflicts, background worker channels, auth, UTF-8 editing, mouse, and Blood `0.0.22`; `bliggity` remains smaller and lower-memory than `ziggity 0.77.0-dev`.
 
 Reproduce with [docs/bench/README.md](docs/bench/README.md).
 

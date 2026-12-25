@@ -160,7 +160,7 @@ jobs:
           useradd -m builder
           mkdir -p dist/pkg-arch
           chown -R builder:builder "$PWD"
-          su -s /bin/bash builder -c 'cd "$1" && python3 scripts/build-packages.py --bin dist/bliggity --out-dir dist/pkg-arch --version "$2" --release 1 --targets arch' _ "$PWD" "${PKG_VERSION}"
+          su -w PKG_VERSION -s /bin/bash builder -c 'python3 scripts/build-packages.py --bin dist/bliggity --out-dir dist/pkg-arch --version "$PKG_VERSION" --release 1 --targets arch'
       - name: Verify Arch package with pacman
         run: |
           pacman -Qpi dist/pkg-arch/*.pkg.tar.zst
