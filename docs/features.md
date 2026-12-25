@@ -1,41 +1,76 @@
 # Features
 
-Panel-by-panel status of `bliggity 0.1.0`, marking what works, what is partial, and what is missing compared to upstream `ziggity`.
+Panel-by-panel status of `bliggity 0.2.0`, marking what works, what is partial, and what is still missing compared to upstream `ziggity`, `lazygit`, and `gitui`.
 
 ## Status panel (`1`)
 
-Works today. Shows the repository name, branch, ahead and behind counts, repository state badge (`MERGING`, `REBASING`, `CHERRY-PICK`, `REVERTING`, or `BISECTING`), staged, unstaged, and untracked counts, and the rotating ASCII torus about splash at about 15 FPS only while visible.
+Shows the repository name, branch, ahead and behind counts, repository state badge (`MERGING`, `REBASING`, `CHERRY-PICK`, `REVERTING`, or `BISECTING`), staged, unstaged, and untracked counts, and the rotating ASCII torus at about 15 FPS only while visible.
 
 ## Files panel (`2`)
 
-Works today. Loads status in-process via `maria-rcks/bit` (`compare_index`, `compare_disk`, and `find_renames`), scans untracked files while skipping simple `.gitignore` matches, detects conflicted index stages, and provides filter tabs (`all`, `staged`, `unstaged`, `tracked`, `untracked`, and `conflicted`). Supports live `/` substring and fuzzy filtering, flat or indented tree display (`` ` ``) with viewport scrolling, stage and unstage toggle (`space`), stage all (`a`), discard with confirmation (`d`, warning of permanent deletion on untracked files), commit (`c`) and amend (`A`) dialogs with summary and body column counts, an error-checked conflict menu (`m` with take ours, take theirs, and mark resolved), and a hunk and line staging view (`enter`) that handles untracked, CRLF, non-UTF-8, missing-final-newline, and linked-worktree patches. Staging-view discard on untracked files routes through the permanent-delete confirmation modal.
+Loads status in-process via `maria-rcks/bit` (`compare_index`, `compare_disk`, and `find_renames`), scans untracked files while skipping basic `.gitignore` matches, detects conflicted index stages, and provides filter tabs (`all`, `staged`, `unstaged`, `tracked`, `untracked`, and `conflicted`).
 
-Missing. Interactive directory collapse in tree view, range select (`v`), external editor launch (`e`), split unstaged and staged dual-pane view, discard all (`D`), ignore-file shortcut (`i`), and no-verify commit (`w`).
+Supports live `/` UTF-8 filtering (substring and fuzzy) with cursor editing, flat or indented tree display (`` ` ``) with clickable directory collapse, viewport scrolling, stage/unstage toggle (`space`), stage all (`a`), discard with confirmation (`d`, warning of permanent deletion on untracked files), commit (`c`), commit without hooks (`w`), amend (`A`) with full message and body prefill, and a commit dialog with summary and body column counts, `prepare-commit-msg` hook execution, Unicode typing, and bracketed paste. Raw non-UTF-8 paths stay intact and pass to `git add`, `git restore`, conflict checkout, and untracked deletion via `--pathspec-from-file --pathspec-file-nul` or raw unlink. The hunk and line staging view (`enter`) handles untracked, CRLF, non-UTF-8 bytes, missing-final-newline, and linked-worktree patches with an optional split Unstaged | Staged layout (`staging_split = off | on | auto`, toggled for the current file with `\`).
+
+Conflicted files open a per-block conflict resolver (`enter`, with `o`, `t`, `b`, `B`, `u`, `j`/`k`) and a whole-file conflict menu (`space`: ours, theirs, mark resolved). Resolving the last block stages the file automatically.
+
+Missing: keyboard-driven directory collapse, range select (`v`) and bulk file actions, `.gitignore` shortcuts (`i`), and full `.gitignore` semantics for nested directories, `.git/info/exclude`, and negations.
 
 ## Branches panel (`3`)
 
-Works today. Loads local branches, remotes, and tags tabs (`3`, `[`, and `]`) in-process via `maria-rcks/bit`. Applies `branch_sort` on load and refresh. Shows upstream tracking, `[gone]` status, and ahead and behind arrows. Supports checkout (`space`), branch creation (`n`), force delete with confirmation (`d`), merge (`M`), rebase onto (`r`), sort toggle (`s` between date and name), annotated-tag commit diff peeling, and `W` mark ref (shows `[mark:<ref>]` and runs `git diff <marked>...<selected>`).
+Loads local branches, remotes, and tags tabs (`3`, `[`, and `]`) in-process via `maria-rcks/bit`. Applies `branch_sort` on load and refresh. Displays upstream tracking, `[gone]` status, ahead and behind arrows, and PR badges (`#N:STATE`) loaded lazily in the background when the panel opens.
 
-Partial. Pull request badge rendering (`#N:STATE`) and the `bh.parse_json` decoder (`parse_pr_list_json` and `find_pr_for_branch`) are unit-tested. `load_pr_statuses` is not called on startup yet.
+Local actions: checkout (`space`), create (`n`), force delete with confirmation (`d`), merge (`M`), rebase onto (`r`), sort toggle (`s`), mark ref (`W`) for `git diff <marked>...<selected>`, open PR or forge compare page (`o` or `G`), and conflict/operation menu (`m`).
 
-Missing. Remote branch auto-tracking checkout, rename (`R`), set upstream (`u`), worktree creation (`w`), and remote add, edit, or remove.
+Remotes actions: fetch selected remote with prune policy (`f` or `space`), edit fetch URL (`e`), remove with confirmation (`x` or `d`), and add remote with name/URL form (`a`).
+
+Tags actions: create lightweight tag with editable target (`n`), checkout tag (`space`), delete with confirmation (`d`), and push tag to the default remote (`P`).
+
+Missing: remote branch auto-tracking checkout, branch rename (`R`), set/unset upstream (`u`), worktree create/switch/remove, remote push-URL editing, annotated tag prompts, and `/` filtering on branch and tag lists.
 
 ## Commits panel (`4`)
 
-Works today. Walks commits in-process via `maria-rcks/bit`. Draws inline DAG lanes with a hollow `○` HEAD marker, dead-lane collapsing and coalescing, author colors, author initials, and unpushed commit highlighting. Supports commit diff preview, reset menu (`g` for soft, mixed, or confirmed hard), revert (`t`), cherry-pick (`c`), full-screen `git log --graph` viewer (`ctrl+l`, `a` to toggle all, `@` for top), and undo (`ctrl+z` via `git reset --soft HEAD@{1}`).
+Walks commits in-process via `maria-rcks/bit`. Draws inline DAG lanes with a hollow `○` HEAD marker, dead-lane collapsing and coalescing, author colors, author initials, and unpushed commit highlighting. Supports commit diff preview, reset menu (`g` for soft, mixed, or confirmed hard), revert (`t`), cherry-pick (`c`), tag at commit (`T`), detached checkout (`space`), full-screen `git log --graph` viewer (`ctrl+l`, `a` to toggle all, `@` for top, honoring `commit_graph_scope`), and an undo picker (`ctrl+z` opens the HEAD reflog; `ctrl+y` redoes the last undo).
 
-Partial. The rebase plan modal (`i`) lets you assign `pick`, `reword`, `edit`, `squash`, `fixup`, or `drop` to commits, but pressing `enter` only displays a preview toast and does not run `git rebase -i`.
+Interactive rebase plan (`i`) executes end to end. Assign `pick`, `reword`, `edit`, `squash`, `fixup`, or `drop` with `p`, `r`, `e`, `s`, `f`, and `d`. Press `r` to open the multiline reword editor, reorder with `ctrl+j`/`ctrl+k`, and press `enter` to run `git rebase -i` with hidden pure-Blood sequence and commit editor helpers. Executable path lookup uses `/proc/self/exe` on Linux and target-gated `_NSGetExecutablePath` on macOS (untested; the maintainer does not own a Mac). Paused rebases expose the operation menu (`m`) for continue, skip, and abort.
 
-Missing. Reordering commits (`ctrl+j` and `ctrl+k`), autosquash, commit metadata editing, range select (`v`), tagging (`T`), bisect, and signature verification (`x`).
+Missing: commit range select (`v`), copy/paste commits, autosquash shortcuts, commit metadata editing, bisect good/bad/skip navigation, GPG/SSH signature verification, commit search/filter, and history pagination beyond 120 commits.
 
 ## Stash panel (`5`)
 
-Works today. Reads the stash list in-process from `<common>/logs/refs/stash`. Supports diff preview, stash menu (`s` for tracked, include untracked, or keep index), apply (`space`), pop (`g`), and drop with confirmation (`d`).
+Reads the stash list in-process from `<common>/logs/refs/stash`. Supports diff preview, stash menu (`s` for tracked, include untracked, or keep index), apply (`space`), pop (`g`), and drop with confirmation (`d`).
 
-Missing. Stash rename (`r`), saving a stash as a patch file (`w`), and single-file stash.
+Missing: stash rename (`r`), saving a stash as a patch file (`w`), and single-file stash.
 
 ## Diff and global views
 
-Works today. Computes `xdiff` previews in-process via `maria-rcks/bit` with binary extension filtering and `stat`-based `512 KiB` disk caps. Supports hunk jumping (`J` and `K`), maximized diff (`z`), side-by-side aligned diff (`|`) with word-level highlights (`word_add_bg` and `word_del_bg`), soft-wrap rendering (`ctrl+w`), fetch (`f`), pull (`p`), push (`P`, offering `--force-with-lease` on rejection), recent repository switching (`ctrl+r`, validating the target repository and reloading config), command log overlay (`@`), scrollable and filterable help overlay (`?`), tab-aware OSC 52 yank (`y`), mode-aware mouse wheel scrolling across lists, staging, graph, and all menus and modals, resize and resume redraw handling, terminal escape sanitization on all dynamic labels and modal titles and messages, and manual refresh (`R`).
+Computes `xdiff` previews in-process via `maria-rcks/bit` with binary extension filtering and `lstat`-based `512 KiB` disk caps. Supports hunk jumping (`J` and `K`), maximized diff (`z`), side-by-side aligned diff (`|`) with word-level highlights (`word_add_bg` and `word_del_bg`), soft-wrap (`ctrl+w`), mouse click-to-focus and row selection, click into split staging panes, and drag-to-copy over unified diff, side-by-side, and staging panes via OSC 52.
 
-Missing. Mouse click-to-focus and drag-to-copy, UTF-8 and bracketed-paste text input in modals, raw non-UTF-8 filename handling for `git` mutations, AI commit and pull request generation, HTTPS credential askpass helper, custom shell command execution, custom keybinding remaps, and background auto-fetch.
+Fetch (`f`), pull (`p`), smart push (`P`, offering `--force-with-lease` on rejection), merge, rebase, cherry-pick, revert, reset, commit, custom commands, AI drafts, PR queries, and auth commands run on the background worker thread and wake the UI through `WakeChannel`. Quitting while a job runs waits for the child to finish. Manual refresh (`R`) reloads the repository and re-requests PR badges.
+
+Interactive terminal editors (`e`) and CLI login commands (`L`) close `terminal.Host` (restoring cooked termios and disabling alt screen, mouse, and Kitty keyboard modes), run with `own_group: false`, and reopen `terminal.Host` on return.
+
+Merge, rebase, cherry-pick, revert, and bisect actions live in the operation menu (`m`) on any panel. Continue refuses while conflicts remain unstaged.
+
+Mouse clicks focus panels, select rows, collapse or expand directories in the Files tree, and place the staging cursor; dragging copies selected text via OSC 52. Bracketed paste and UTF-8 editing work in every modal and filter. Dynamic labels and modal text render sanitized. The command log (`@`) and filterable help overlay (`?`) are available everywhere.
+
+Missing: mouse drag selection inside modals, range selection (`v`) in the staging view, in-TUI credential askpass prompts, filesystem-watch auto-refresh, PR description AI generation (`ai.pr.instructions` is parsed but unused), and custom diff renderers.
+
+## Authentication and PR badges (`L`)
+
+`L` detects a GitHub (`github.com`, `*.ghe.com`) or git.cafe (`git.cafe`, `*.git.cafe`) remote and opens the login menu:
+
+- GitHub: `gh auth login --hostname <host> --git-protocol https --web` followed by `gh auth setup-git --hostname <host>`.
+- git.cafe: `cafe auth login` followed by `cafe auth http setup`.
+- Masked personal access token piped to `gh auth login --with-token` on GitHub when `gh` is installed, otherwise stored via `git credential approve` on stdin.
+- Login status output via `gh auth status` or `cafe auth status --json`.
+
+PR badges load once in the background when Branches opens: `gh pr list` for GitHub (filtering fork PRs) and `cafe api /repos/{owner}/{repo}/pulls` for git.cafe, parsed in pure Blood with `maria-rcks/bh`. Press `3`, click Branches, or press `R` to trigger the lazy fetch. Press `o` or `G` to open the branch's PR or compare page via `xdg-open` (Linux), `open` (macOS, untested), or `termux-open-url` (Termux).
+
+Missing: in-UI OAuth device flow without host CLIs, HTTPS askpass prompts on auth failure, Git credential helper setup when neither `gh` nor `cafe` is installed, and PR status for forks or self-hosted GitCafe instances outside `.git.cafe`.
+
+## Platform support
+
+- **Linux `x86_64`**: primary tested platform. Prebuilt static musl packages ship for Arch, Debian/Ubuntu, RPM, and portable `.tar.gz`.
+- **macOS (arm64)**: theoretically supported when built from source via `./build.sh` (`blood build`), with target-gated `_NSGetExecutablePath` (LLVM IR verified), `open`, target-aware `std.os` flags, and BSD-safe `scripts/install.sh` and `scripts/verify.sh`. Expects Command Line Tools (`vendor/bit/lib/repo.blood` bails out if `/var/db/xcode_select_link` points to full `Xcode.app`). No prebuilt macOS binaries ship because the maintainer does not own a Mac and has no way to test macOS builds.
+- **Windows**: not supported or packaged yet.

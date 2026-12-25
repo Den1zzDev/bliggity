@@ -1,3 +1,16 @@
+bliggity (0.2.0-1) unstable; urgency=medium
+
+  * 0.2.0: interactive rebase execution, per-block conflict resolver and
+    operation continue/abort, non-blocking background jobs, UTF-8/paste input,
+    raw non-UTF-8 path mutations, reflog undo picker and redo, amend hook/full
+    message prefill, remotes/tags actions, mouse click-focus and drag-copy,
+    GitHub/git.cafe CLI login and token fallback, lazy PR badges, editor/custom
+    command/keymap/config wiring, optional auto-fetch and AI commit drafts,
+    clean terminal suspend/reopen, and theoretical (untested) macOS
+    source-build portability.
+
+ -- Den1zz <deniz@den1zz.dev>  Fri, 25 Dec 2026 04:20:00 +0300
+
 bliggity (0.1.0-1) unstable; urgency=medium
 
   * Initial Linux packaging for Debian/Ubuntu (static musl amd64 binary).

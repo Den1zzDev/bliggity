@@ -1,0 +1,77 @@
+/// External editor resolution and command templating (`editor_command`, `editor_preset`, auto-detect).
+namespace bliggity
+
+pub struct EditorSpec {
+    pub template: str = ""
+    pub terminal: bool = true
+}
+
+priv fn preset_spec(name: str) -> Option<EditorSpec> {
+    let n = std.text.ascii_lower_str(name.trim())
+    if n.is_empty() { return .None }
+    if n.eq("vi") || n.eq("vim") { return .Some(EditorSpec { template: "vim +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("nvim") { return .Some(EditorSpec { template: "nvim +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("lvim") { return .Some(EditorSpec { template: "lvim +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("nano") { return .Some(EditorSpec { template: "nano +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("emacs") { return .Some(EditorSpec { template: "emacs +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("micro") { return .Some(EditorSpec { template: "micro +{{line}} {{filename}}", terminal: true }) }
+    if n.eq("helix") || n.eq("hx") { return .Some(EditorSpec { template: "hx {{filename}}:{{line}}", terminal: true }) }
+    if n.eq("kakoune") || n.eq("kak") { return .Some(EditorSpec { template: "kak {{filename}} +{{line}}", terminal: true }) }
+    if n.eq("vscode") || n.eq("code") || n.eq("code-insiders") { return .Some(EditorSpec { template: "code --reuse-window --goto {{filename}}:{{line}}", terminal: false }) }
+    if n.eq("sublime") || n.eq("subl") { return .Some(EditorSpec { template: "subl {{filename}}:{{line}}", terminal: false }) }
+    if n.eq("zed") { return .Some(EditorSpec { template: "zed {{filename}}:{{line}}", terminal: false }) }
+    if n.eq("bbedit") || n.eq("xcode") || n.eq("xed") { return .Some(EditorSpec { template: "$n {{filename}}", terminal: false }) }
+    .None
+}
+
+/// Resolves the editor command template and whether it needs the TUI suspended.
+pub fn resolve_editor(cfg: Config) -> EditorSpec needs { std.sys.Env } {
+    if !cfg.editor_command.trim().is_empty() {
+        let term = match cfg.editor_in_terminal {
+            .Some(v) => v,
+            .None => true,
+        }
+        return EditorSpec { template: cfg.editor_command.trim().clone(), terminal: term }
+    }
+    if preset_spec(cfg.editor_preset) is .Some(spec) {
+        let term = match cfg.editor_in_terminal {
+            .Some(v) => v,
+            .None => spec.terminal,
+        }
+        return EditorSpec { template: spec.template, terminal: term }
+    }
+    let candidates = ["GIT_EDITOR", "VISUAL", "EDITOR"]
+    for key in candidates {
+        if std.sys.Env.var(key) is .Some(v) && !v.trim().is_empty() {
+            let val = v.trim().clone()
+            if preset_spec(val) is .Some(spec) {
+                let term = match cfg.editor_in_terminal {
+                    .Some(x) => x,
+                    .None => spec.terminal,
+                }
+                return EditorSpec { template: spec.template, terminal: term }
+            }
+            let term = match cfg.editor_in_terminal {
+                .Some(x) => x,
+                .None => true,
+            }
+            return EditorSpec { template: "$val {{filename}}", terminal: term }
+        }
+    }
+    let term = match cfg.editor_in_terminal {
+        .Some(x) => x,
+        .None => true,
+    }
+    EditorSpec { template: "vim +{{line}} {{filename}}", terminal: term }
+}
+
+/// Fills `{{filename}}` / `{{line}}` in an editor template. Appends the filename when absent.
+pub fn fill_editor_template(template: str, filename: str, line: u64) -> str {
+    let q = shell_quote(filename)
+    let line_s = std.text.show(line)
+    let out = template.replace("{{filename}}", q.clone()).replace("{{line}}", line_s)
+    if template.contains("{{filename}}") { return out }
+    out.push(" ")
+    out.push(q)
+    out
+}

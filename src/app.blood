@@ -6,6 +6,7 @@ pub enum Modal {
     None
     Help
     CommandLog
+    CommandOutput
     RecentRepos
     Commit
     NewBranch
@@ -17,7 +18,18 @@ pub enum Modal {
     ResetMenu
     StashMenu
     RebasePlan
+    RebaseReword
     ConflictMenu
+    OperationMenu
+    UndoPicker
+    ConfirmUndo
+    AddRemote
+    EditRemote
+    ConfirmRemoveRemote
+    NewTag
+    ConfirmDeleteTag
+    AuthMenu
+    AuthToken
 }
 
 @derive(Copy, Eq, Show)
@@ -77,11 +89,32 @@ pub struct App {
     pub soft_wrap: bool = false
     pub staging_mode: bool = false
     pub staging_staged: bool = false
+    pub staging_other_diff: ParsedDiff = ParsedDiff {}
+    pub staging_split_view: bool = false
+    pub staging_split_override: Option<bool> = .None
     pub graph_viewer_open: bool = false
     pub graph_viewer_all: bool = false
     pub graph_viewer_lines: Vec<str> = []
     pub graph_viewer_scroll: u64 = 0
     pub marked_ref: Option<str> = .None
+
+    // Per-conflict block resolver
+    pub conflict_mode: bool = false
+    pub conflict_file: str = ""
+    pub conflict_raw_path: Vec<u8> = []
+    pub conflict_blocks: Vec<ConflictBlock> = []
+    pub conflict_index: u64 = 0
+    pub conflict_undo: Vec<str> = []
+
+    // Text input cursors
+    pub filter_cursor: u64 = 0
+    pub help_cursor: u64 = 0
+    pub commit_cursor: u64 = 0
+    pub commit_body_cursor: u64 = 0
+    pub input_cursor: u64 = 0
+    pub input_text2: str = ""
+    pub input_cursor2: u64 = 0
+    pub input_focus_alt: bool = false
 
     // Modals
     pub modal: Modal = .None
@@ -92,12 +125,51 @@ pub struct App {
     pub commit_body: str = ""
     pub commit_focus_body: bool = false
     pub commit_amend: bool = false
+    pub commit_no_verify: bool = false
     pub input_text: str = ""
     pub confirm_target: str = ""
+    pub confirm_raw_path: Vec<u8> = []
+    pub confirm_label: str = ""
     pub confirm_flag: bool = false
     pub rebase_items: Vec<RebasePlanItem> = []
     pub rebase_base_hash: str = ""
     pub rebase_cursor: u64 = 0
+    pub rebase_reword_index: u64 = 0
+    pub modal_title: str = ""
+    pub modal_output: str = ""
+    pub undo_entries: Vec<ReflogEntry> = []
+    pub redo_stack: Vec<str> = []
+    pub operation_items: Vec<str> = []
+    pub operation_kinds: Vec<u8> = []
+
+    // Background operation + PR status state
+    pub busy_label: str = ""
+    pub job_counter: u64 = 0
+    pub pending_jobs: Vec<BgJob> = []
+    pub bg_enabled: bool = false
+    pub auto_fetch_at_ns: u64 = 0
+    pub pr_status_attempted: bool = false
+    pub exe_path: str = ""
+    pub pending_editor_cmd: str = ""
+    pub pending_editor_terminal: bool = true
+    pub pending_editor_label: str = ""
+    pub pending_editor_kind: u8 = 0
+    pub auth_kind: u8 = 0
+    pub auth_host: str = ""
+    pub auth_owner: str = ""
+    pub auth_repo: str = ""
+    pub auth_cli: str = ""
+    pub auth_api_prefix: str = ""
+    pub auth_menu_items: Vec<str> = []
+
+    // Viewport + mouse drag state
+    pub view_cols: u64 = 100
+    pub view_rows: u64 = 32
+    pub mouse_capture: bool = false
+    pub mouse_start_col: u64 = 0
+    pub mouse_start_row: u64 = 0
+    pub mouse_end_col: u64 = 0
+    pub mouse_end_row: u64 = 0
 
     // Toast, OSC 52 clipboard queue, and animation
     pub toast: str = ""
@@ -107,13 +179,20 @@ pub struct App {
     pub quit: bool = false
 }
 
+pub extern service DarwinExeSys {
+    @target(os: "macos")
+    fn get_exe_path(@ptr mut buf: [u8], mut bufsize: u32) -> i32 = "_NSGetExecutablePath";
+}
+
 /// Initializes `App` completely in-process via `maria-rcks/bit` (`0` git subprocesses!).
-pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { lib.Pass } {
+pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, DarwinExeSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { lib.Pass } {
     let app = App {}
     let snap = load_snapshot_in_process(120)?
     app.apply_snapshot(move snap)
     app.config = Config.load(app.summary.git_dir, app.summary.root)
     app.soft_wrap = app.config.soft_wrap
+    app.graph_viewer_all = app.config.commit_graph_scope is .All
+    app.exe_path = self_exe_path()
     sort_files(mut app.files, app.config.file_sort)
     app.sort_branches()
     app.rebuild_derived()
@@ -127,6 +206,32 @@ pub fn App.open() -> App needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.
         app.set_toast("Ignoring .ziggity.ini in tree; move to .git/ziggity.ini", true)
     }
     app
+}
+
+/// Absolute path to this executable, used for hidden helper modes Git invokes as an editor.
+pub fn self_exe_path() -> str needs { std.sys.Env, lib.ReadSys, lib.StatSys, DarwinExeSys } {
+    let buf = std.bytes.Bytes.zeroed(4096)
+    if std.os.target() is .MacOs {
+        let sz: u32 = 4096
+        if DarwinExeSys.get_exe_path(mut buf.slice_mut(0, 4096), mut sz) == 0 {
+            let end: u64 = std.bytes.find_byte(buf, 0, buf.len(), 0)
+            if end > 0 {
+                let exe = std.text.from_utf8_lossy(buf.view_range(0, end))
+                if exe.starts_with("/") { return exe }
+                let cwd = lib.cwd() catch { lib.Pass {} => return exe }
+                return "$cwd/$exe"
+            }
+        }
+    } else {
+        let target = lib.c_path("/proc/self/exe")
+        let n = lib.ReadSys.readlink(target, mut buf.slice_mut(0, 4096))
+        if n > 0 {
+            let end: u64 = n.to_u64()
+            return std.text.from_utf8_lossy(buf.view_range(0, end))
+        }
+    }
+    let fallback = std.sys.Env.var("_") ?? "bliggity"
+    fallback
 }
 
 /// Builds a synthetic `App` for headless unit/TUI tests without touching disk.
@@ -209,8 +314,36 @@ pub fn App.set_toast(mut app: App, msg: str, is_error: bool) {
 
 /// Refreshes the main preview diff 100% in-process via `maria-rcks/bit`!
 pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    app.diff_scroll = 0
-    app.staging_cursor = 0
+    if !app.staging_mode || !(app.focus is .Files) {
+        app.diff_scroll = 0
+        app.staging_cursor = 0
+    }
+    if app.staging_mode && app.focus is .Files {
+        let vis = app.visible_files()
+        if app.file_sel < vis.len() {
+            let f = vis[app.file_sel]
+            let unstaged = if f.has_unstaged || !f.tracked { load_file_diff_in_process(f.path, false, !f.tracked, 3) } else { ParsedDiff {} }
+            let staged = if f.has_staged { load_file_diff_in_process(f.path, true, false, 3) } else { ParsedDiff {} }
+            if app.staging_staged {
+                app.current_diff = staged
+                app.staging_other_diff = unstaged
+            } else {
+                app.current_diff = unstaged
+                app.staging_other_diff = staged
+            }
+            if app.staging_split_override is .Some(v) {
+                app.staging_split_view = v
+            } else {
+                app.staging_split_view = match app.config.staging_split {
+                    .On => true,
+                    .Off => false,
+                    .Auto => f.has_staged && f.has_unstaged,
+                }
+            }
+            if app.side_by_side { app.sbs_rows = build_side_by_side(app.current_diff) }
+            return
+        }
+    }
     let d: ParsedDiff = match app.focus {
         .Files => {
             let vis = app.visible_files()
@@ -234,8 +367,8 @@ pub fn App.refresh_diff(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.Stat
                 .Local => {
                     if app.branch_sel < app.branches.len() {
                         let b = app.branches[app.branch_sel]
-                        if app.marked_ref is .Some(m) && !m.eq(b.name) {
-                            let (rc, out, _) = run_git(app.summary.root, ["diff", "$m...${b.name}"], mut app.command_log)
+                        if app.marked_ref is .Some(m) && !m.eq(b.name) && is_safe_ref_arg(m) && is_safe_ref_arg(b.name) {
+                            let (rc, out, _) = run_git(app.summary.root, ["diff", "$m...${b.name}", "--"], mut app.command_log)
                             if rc == 0 { parse_unified_diff(out) } else { load_commit_diff_in_process(b.oid, 3) }
                         } else {
                             load_commit_diff_in_process(b.oid, 3)
@@ -275,16 +408,20 @@ pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os
             app.handle_key(code, mods)
             true
         }
-        .Mouse { kind, row, .. } => {
-            let delta: i64 = if kind == terminal.MOUSE_SCROLL_UP { -2 }
-                else if kind == terminal.MOUSE_SCROLL_DOWN { 2 }
-                else { let _ = row; return false }
+        .Mouse { kind, button, col, row, mods, .. } => {
+            if kind != terminal.MOUSE_SCROLL_UP && kind != terminal.MOUSE_SCROLL_DOWN {
+                return app.handle_mouse_action(kind, button, col, row, mods)
+            }
+            let delta: i64 = if kind == terminal.MOUSE_SCROLL_UP { -2 } else { 2 }
             if !(app.modal is .None) {
                 match app.modal {
                     .Help => app.modal_scroll = step_index(app.modal_scroll, 32, delta),
                     .CommandLog => app.modal_scroll = step_index(app.modal_scroll, app.command_log.len(), delta),
+                    .CommandOutput => app.modal_scroll = step_index(app.modal_scroll, app.modal_output.lines().len(), delta),
                     .RecentRepos => app.modal_cursor = step_index(app.modal_cursor, app.recent_repos.len(), delta),
                     .RebasePlan => app.rebase_cursor = step_index(app.rebase_cursor, app.rebase_items.len(), delta),
+                    .UndoPicker => app.modal_cursor = step_index(app.modal_cursor, app.undo_entries.len(), delta),
+                    .OperationMenu => app.modal_cursor = step_index(app.modal_cursor, app.operation_items.len(), delta),
                     .ResetMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
                     .StashMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
                     .ConflictMenu => app.modal_cursor = step_index(app.modal_cursor, 3, delta),
@@ -293,6 +430,9 @@ pub fn App.handle_event(mut app: App, ev: terminal.Event) -> bool needs { std.os
                 true
             } else if app.graph_viewer_open {
                 app.graph_viewer_scroll = step_index(app.graph_viewer_scroll, app.graph_viewer_lines.len(), delta)
+                true
+            } else if app.conflict_mode {
+                app.conflict_index = step_index(app.conflict_index, app.conflict_blocks.len(), delta)
                 true
             } else if app.staging_mode {
                 app.staging_cursor = step_index(app.staging_cursor, app.current_diff.lines.len(), delta)
@@ -330,14 +470,39 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
             return
         }
         if code == terminal.KEY_BACKSPACE {
-            pop_char(mut app.filter_query)
+            backspace_at(mut app.filter_query, mut app.filter_cursor)
             app.rebuild_derived()
             return
         }
-        if !ctrl && code >= 32 && code < 127 {
-            app.filter_query.push(char_str(code))
+        if code == terminal.KEY_DELETE {
+            delete_at(mut app.filter_query, mut app.filter_cursor)
+            app.rebuild_derived()
+            return
+        }
+        if code == terminal.KEY_LEFT { app.filter_cursor = cursor_left(app.filter_query, app.filter_cursor); return }
+        if code == terminal.KEY_RIGHT { app.filter_cursor = cursor_right(app.filter_query, app.filter_cursor); return }
+        if code == terminal.KEY_HOME { app.filter_cursor = cursor_home(app.filter_query, app.filter_cursor); return }
+        if code == terminal.KEY_END { app.filter_cursor = cursor_end(app.filter_query, app.filter_cursor); return }
+        if ctrl && (code == 'u' || code == 'U') {
+            kill_to_line_start(mut app.filter_query, mut app.filter_cursor)
+            app.rebuild_derived()
+            return
+        }
+        if ctrl && (code == 'w' || code == 'W') {
+            kill_word_back(mut app.filter_query, mut app.filter_cursor)
+            app.rebuild_derived()
+            return
+        }
+        if !ctrl && is_text_scalar(code) {
+            insert_scalar_at(mut app.filter_query, mut app.filter_cursor, code)
             app.rebuild_derived()
         }
+        return
+    }
+
+    // Per-conflict block resolver mode
+    if app.conflict_mode {
+        app.handle_conflict_key(code, mods)
         return
     }
 
@@ -360,6 +525,12 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
         return
     }
 
+    // Configured `command.<key>` custom commands take precedence over built-ins.
+    if custom_command_for(app.config, code, mods) is .Some(cc) {
+        app.run_custom_command(cc.command)
+        return
+    }
+
     // Ctrl shortcuts (global)
     if ctrl {
         match code {
@@ -368,7 +539,8 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
                 app.soft_wrap = !app.soft_wrap
                 app.set_toast(if app.soft_wrap { "Soft wrap: on" } else { "Soft wrap: off" }, false)
             }
-            'z' => app.undo_last(),
+            'z' | 'Z' => app.open_undo_picker(),
+            'y' | 'Y' => app.redo_last(),
             'r' => {
                 app.recent_repos = load_recent_repos()
                 app.modal_cursor = 0
@@ -379,18 +551,66 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
         return
     }
 
+    // Merge/rebase/chained-operation menu and per-file conflict menu.
+    if action_matches(app.config, "conflict_menu", "m", code, mods) && (!(app.summary.state is .Clean) || app.focus is .Files) {
+        app.open_conflict_or_operation()
+        return
+    }
+
     // Staging view (hunk/line granularity)
     if app.staging_mode {
         app.handle_staging_key(code)
         return
     }
 
+    // Remappable global actions (defaults: q, R, @, z, /)
+    if action_matches(app.config, "quit", "q", code, mods) { app.quit = true; return }
+    if action_matches(app.config, "refresh", "R", code, mods) {
+        app.refresh()
+        app.set_toast("Refreshed via bit", false)
+        if app.config.pr_status {
+            app.pr_status_attempted = false
+            app.request_pr_status()
+        }
+        return
+    }
+    if action_matches(app.config, "command_log", "@", code, mods) {
+        app.modal_scroll = 0
+        app.modal = .CommandLog
+        return
+    }
+    if action_matches(app.config, "toggle_fullscreen", "z", code, mods) {
+        app.fullscreen_diff = !app.fullscreen_diff
+        return
+    }
+    if action_matches(app.config, "file_filter", "/", code, mods) && app.focus is .Files {
+        app.filter_active = true
+        app.filter_cursor = app.filter_query.len()
+        return
+    }
+    if action_matches(app.config, "login", "L", code, mods) {
+        app.open_auth_menu()
+        return
+    }
+    if action_matches(app.config, "fetch", "f", code, mods) {
+        if (app.focus is .Branches) && (app.branch_tab is .Remotes) { app.handle_branches_key(code); return }
+        app.do_fetch()
+        return
+    }
+    if action_matches(app.config, "pull", "p", code, mods) { app.do_pull(); return }
+    if action_matches(app.config, "push", "P", code, mods) {
+        if (app.focus is .Branches) && (app.branch_tab is .Tags) { app.handle_branches_key(code); return }
+        app.do_push(false)
+        return
+    }
+    if action_matches(app.config, "editor", "e", code, mods) && ((app.focus is .Files) || app.staging_mode || (app.focus is .Main)) {
+        app.open_editor()
+        return
+    }
+
     // Global single-key bindings
     match code {
-        'q' => { app.quit = true; return }
-        '?' => { app.help_query = ""; app.modal_scroll = 0; app.modal = .Help; return }
-        '@' => { app.modal_scroll = 0; app.modal = .CommandLog; return }
-        'R' => { app.refresh(); app.set_toast("Refreshed via bit", false); return }
+        '?' => { app.help_query = ""; app.help_cursor = 0; app.modal_scroll = 0; app.modal = .Help; return }
         '1' => { app.focus = .Status; return }
         '2' => {
             if app.focus is .Files { app.file_filter = app.file_filter.next(); app.rebuild_derived(); app.refresh_diff() }
@@ -399,7 +619,7 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
         }
         '3' => {
             if app.focus is .Branches { app.branch_tab = app.branch_tab.next(); app.refresh_diff() }
-            else { app.focus = .Branches; app.refresh_diff() }
+            else { app.focus = .Branches; app.refresh_diff(); app.maybe_request_prs() }
             return
         }
         '4' => { app.focus = .Commits; app.refresh_diff(); return }
@@ -409,7 +629,6 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
             else { app.prev_focus = app.focus; app.focus = .Main }
             return
         }
-        'z' => { app.fullscreen_diff = !app.fullscreen_diff; return }
         '|' => {
             app.side_by_side = !app.side_by_side
             if app.side_by_side { app.sbs_rows = build_side_by_side(app.current_diff) }
@@ -425,9 +644,6 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
         k if k == terminal.KEY_RIGHT => { app.cycle_side(1); return }
         '[' => { app.switch_tab(-1); return }
         ']' => { app.switch_tab(1); return }
-        'f' => { app.do_fetch(); return }
-        'p' => { app.do_pull(); return }
-        'P' => { app.do_push(false); return }
         'y' => { app.yank_current(); return }
         k if k == terminal.KEY_ESCAPE => {
             if app.side_by_side { app.side_by_side = false }
@@ -455,20 +671,23 @@ pub fn App.handle_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, li
     }
 }
 
-priv fn App.handle_files_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.handle_files_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let vis = app.visible_files()
     match code {
         ' ' => {
             if app.file_sel < vis.len() {
                 let f = vis[app.file_sel]
-                let ok = if f.has_unstaged || !f.tracked {
-                    let (rc, _, err) = run_git(app.summary.root, ["add", "--", f.path.clone()], mut app.command_log)
-                    if rc != 0 { app.set_toast(err.trim().clone(), true); false } else { true }
-                } else {
-                    let (rc, _, err) = run_git(app.summary.root, ["restore", "--staged", "--", f.path.clone()], mut app.command_log)
-                    if rc != 0 { app.set_toast(err.trim().clone(), true); false } else { true }
+                if f.conflict {
+                    app.confirm_target = f.path.clone()
+                    app.confirm_raw_path = f.raw_path.clone()
+                    app.modal_cursor = 0
+                    app.modal = .ConflictMenu
+                    return
                 }
-                if ok { app.refresh() }
+                let prefix: Vec<str> = if f.has_unstaged || !f.tracked { ["add"] } else { ["restore", "--staged"] }
+                let (rc, _, err) = run_git_path(app.summary.root, app.summary.git_dir, prefix, f.path.clone(), f.raw_path.clone(), mut app.command_log)
+                if rc != 0 { app.set_toast(err.trim().clone(), true) }
+                else { app.refresh() }
             }
         }
         'a' => {
@@ -480,41 +699,29 @@ priv fn App.handle_files_key(mut app: App, code: u32) needs { std.os.Libc, lib.R
             if app.file_sel < vis.len() {
                 let f = vis[app.file_sel]
                 app.confirm_target = f.path.clone()
+                app.confirm_raw_path = f.raw_path.clone()
                 app.confirm_flag = !f.tracked
                 app.modal = .ConfirmDiscard
             }
         }
-        'c' => {
-            app.commit_summary = ""
-            app.commit_body = ""
-            app.commit_focus_body = false
-            app.commit_amend = false
-            app.modal = .Commit
-        }
-        'A' => {
-            app.commit_summary = if app.commits.len() > 0 { app.commits[0].subject.clone() } else { "" }
-            app.commit_body = ""
-            app.commit_focus_body = false
-            app.commit_amend = true
-            app.modal = .Commit
-        }
-        '/' => app.filter_active = true,
+        'c' => app.open_commit_dialog(false, false),
+        'A' => app.open_commit_dialog(true, false),
+        'w' => app.open_commit_dialog(false, true),
         '`' => {
             app.config.show_file_tree = !app.config.show_file_tree
             app.rebuild_derived()
         }
-        'm' => {
-            if app.file_sel < vis.len() && vis[app.file_sel].conflict {
-                app.confirm_target = vis[app.file_sel].path.clone()
-                app.modal_cursor = 0
-                app.modal = .ConflictMenu
-            }
-        }
+        'e' => app.open_editor(),
         k if k == terminal.KEY_ENTER => {
             if app.file_sel < vis.len() {
                 let f = vis[app.file_sel]
+                if f.conflict {
+                    app.open_conflict_resolver(f.path.clone(), f.raw_path.clone())
+                    return
+                }
                 app.staging_mode = true
                 app.staging_staged = f.has_staged && !f.has_unstaged
+                app.staging_split_override = .None
                 app.staging_cursor = 0
                 app.refresh_diff()
             }
@@ -536,9 +743,15 @@ priv fn App.handle_staging_key(mut app: App, code: u32) needs { std.os.Libc, lib
         'K' => app.jump_hunk(-1),
         '[' => { app.staging_staged = false; app.refresh_diff() }
         ']' => { app.staging_staged = true; app.refresh_diff() }
-        '\\' => { app.staging_staged = !app.staging_staged; app.refresh_diff() }
+        '\\' => {
+            app.staging_split_override = .Some(!app.staging_split_view)
+            app.refresh_diff()
+        }
         ' ' => app.apply_staging_selection(false),
         'd' => app.apply_staging_selection(true),
+        'c' => app.open_commit_dialog(false, false),
+        'A' => app.open_commit_dialog(true, false),
+        'e' => app.open_editor(),
         _ => (),
     }
 }
@@ -548,6 +761,7 @@ priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.
         let vis = app.visible_files()
         if app.file_sel < vis.len() && !vis[app.file_sel].tracked {
             app.confirm_target = vis[app.file_sel].path.clone()
+            app.confirm_raw_path = vis[app.file_sel].raw_path.clone()
             app.confirm_flag = true
             app.modal = .ConfirmDiscard
             return
@@ -579,78 +793,160 @@ priv fn App.apply_staging_selection(mut app: App, discard: bool) needs { std.os.
     }
 }
 
-priv fn App.handle_branches_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    if !(app.branch_tab is .Local) { return }
-    match code {
-        ' ' => {
-            if app.branch_sel < app.branches.len() {
-                let b = app.branches[app.branch_sel]
-                let (rc, _, err) = run_git(app.summary.root, ["checkout", b.name.clone()], mut app.command_log)
-                if rc == 0 { app.set_toast("Checked out ${b.name}", false); app.refresh() }
+priv fn App.handle_branches_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    match app.branch_tab {
+        .Local => {
+            match code {
+                ' ' => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        if !is_safe_ref_arg(b.name) { app.set_toast("Refused invalid branch name", true); return }
+                        let (rc, _, err) = run_git(app.summary.root, ["checkout", b.name.clone(), "--"], mut app.command_log)
+                        if rc == 0 { app.set_toast("Checked out ${b.name}", false); app.refresh() }
+                        else { app.set_toast(err.trim().clone(), true) }
+                    }
+                }
+                k if k == terminal.KEY_ENTER => { app.refresh_diff() }
+                'n' => {
+                    app.input_text = ""
+                    app.input_cursor = 0
+                    app.modal = .NewBranch
+                }
+                'd' => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        if b.current { app.set_toast("Cannot delete checked-out branch", true); return }
+                        app.confirm_target = b.name.clone()
+                        app.modal = .ConfirmDeleteBranch
+                    }
+                }
+                'M' => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        if !is_safe_ref_arg(b.name) { app.set_toast("Refused invalid branch name", true); return }
+                        let job = make_git_job(mut app, ["merge", "--no-edit", "--", b.name.clone()], BG_MERGE, "Merged ${b.name}")
+                        app.dispatch_job(move job)
+                    }
+                }
+                'r' => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        if !is_safe_ref_arg(b.name) { app.set_toast("Refused invalid branch name", true); return }
+                        let job = make_git_job(mut app, ["rebase", "--", b.name.clone()], BG_REBASE, "Rebased onto ${b.name}")
+                        app.dispatch_job(move job)
+                    }
+                }
+                's' => {
+                    app.config.branch_sort = if app.config.branch_sort is .Date { .Alphabetical } else { .Date }
+                    app.sort_branches()
+                    app.refresh_diff()
+                    app.set_toast(if app.config.branch_sort is .Date { "Sort: date" } else { "Sort: name" }, false)
+                }
+                'W' => {
+                    if app.branch_sel < app.branches.len() {
+                        let b = app.branches[app.branch_sel]
+                        app.marked_ref = if app.marked_ref is .Some(m) && m.eq(b.name) { .None } else { .Some(b.name.clone()) }
+                        app.set_toast(match app.marked_ref { .Some(m) => "Marked $m for diff", .None => "Cleared diff mark" }, false)
+                    }
+                }
+                'o' | 'G' => app.open_branch_pr()
+                _ => (),
+            }
+        }
+        .Remotes => {
+            if code == 'a' {
+                app.input_text = ""
+                app.input_cursor = 0
+                app.input_text2 = ""
+                app.input_cursor2 = 0
+                app.input_focus_alt = false
+                app.modal = .AddRemote
+                return
+            }
+            if app.remote_sel >= app.remotes.len() { return }
+            let r = app.remotes[app.remote_sel]
+            if code == 'f' || code == ' ' {
+                if !is_safe_ref_arg(r.name) { app.set_toast("Refused invalid remote name", true); return }
+                let args: Vec<str> = ["fetch"]
+                if app.config.fetch_prune.arg() is .Some(flag) { args.push(flag) }
+                args.push("--")
+                args.push(r.name.clone())
+                let job = make_git_job(mut app, args, BG_FETCH, "Fetched ${r.name}")
+                app.dispatch_job(move job)
+            } else if code == 'e' {
+                app.input_text = r.fetch_url.clone()
+                app.input_cursor = app.input_text.len()
+                app.confirm_target = r.name.clone()
+                app.modal = .EditRemote
+            } else if code == 'x' || code == 'd' {
+                app.confirm_target = r.name.clone()
+                app.modal = .ConfirmRemoveRemote
+            }
+        }
+        .Tags => {
+            if code == 'n' {
+                app.input_text = ""
+                app.input_cursor = 0
+                app.input_text2 = if app.tag_sel < app.tags.len() { app.tags[app.tag_sel].oid.clone() } else { app.summary.head_oid.clone() }
+                app.input_cursor2 = app.input_text2.len()
+                app.input_focus_alt = false
+                app.modal = .NewTag
+                return
+            }
+            if app.tag_sel >= app.tags.len() { return }
+            let t = app.tags[app.tag_sel]
+            if code == ' ' {
+                if !is_safe_ref_arg(t.name) { app.set_toast("Refused invalid tag name", true); return }
+                let (rc, _, err) = run_git(app.summary.root, ["checkout", t.name.clone(), "--"], mut app.command_log)
+                if rc == 0 { app.set_toast("Checked out tag ${t.name}", false); app.refresh() }
                 else { app.set_toast(err.trim().clone(), true) }
+            } else if code == 'd' {
+                app.confirm_target = t.name.clone()
+                app.modal = .ConfirmDeleteTag
+            } else if code == 'P' {
+                let remote = app.default_remote_name()
+                if remote.is_empty() {
+                    app.set_toast("No remote configured", true)
+                } else if !is_safe_ref_arg(remote) || !is_safe_ref_arg(t.name) {
+                    app.set_toast("Refused invalid remote or tag name", true)
+                } else {
+                    let job = make_git_job(mut app, ["push", "--", remote.clone(), t.name.clone()], BG_FETCH, "Pushed tag ${t.name} to $remote")
+                    app.dispatch_job(move job)
+                }
             }
         }
-        k if k == terminal.KEY_ENTER => { app.refresh_diff() }
-        'n' => { app.input_text = ""; app.modal = .NewBranch }
-        'd' => {
-            if app.branch_sel < app.branches.len() {
-                let b = app.branches[app.branch_sel]
-                if b.current { app.set_toast("Cannot delete checked-out branch", true); return }
-                app.confirm_target = b.name.clone()
-                app.modal = .ConfirmDeleteBranch
-            }
-        }
-        'M' => {
-            if app.branch_sel < app.branches.len() {
-                let b = app.branches[app.branch_sel]
-                let (rc, _, err) = run_git(app.summary.root, ["merge", b.name.clone()], mut app.command_log)
-                if rc == 0 { app.set_toast("Merged ${b.name}", false); app.refresh() }
-                else { app.set_toast(err.trim().clone(), true); app.refresh() }
-            }
-        }
-        'r' => {
-            if app.branch_sel < app.branches.len() {
-                let b = app.branches[app.branch_sel]
-                let (rc, _, err) = run_git(app.summary.root, ["rebase", b.name.clone()], mut app.command_log)
-                if rc == 0 { app.set_toast("Rebased onto ${b.name}", false); app.refresh() }
-                else { app.set_toast(err.trim().clone(), true); app.refresh() }
-            }
-        }
-        's' => {
-            app.config.branch_sort = if app.config.branch_sort is .Date { .Alphabetical } else { .Date }
-            app.sort_branches()
-            app.refresh_diff()
-            app.set_toast(if app.config.branch_sort is .Date { "Sort: date" } else { "Sort: name" }, false)
-        }
-        'W' => {
-            if app.branch_sel < app.branches.len() {
-                let b = app.branches[app.branch_sel]
-                app.marked_ref = if app.marked_ref is .Some(m) && m.eq(b.name) { .None } else { .Some(b.name.clone()) }
-                app.set_toast(match app.marked_ref { .Some(m) => "Marked $m for diff", .None => "Cleared diff mark" }, false)
-            }
-        }
-        _ => (),
     }
 }
 
-priv fn App.handle_commits_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.handle_commits_key(mut app: App, code: u32) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if app.commit_sel >= app.commits.len() { return }
     let c = app.commits[app.commit_sel]
     match code {
         k if k == terminal.KEY_ENTER => app.refresh_diff(),
         'g' => { app.confirm_target = c.hash.clone(); app.modal_cursor = 0; app.modal = .ResetMenu }
         't' => {
-            let (rc, _, err) = run_git(app.summary.root, ["revert", "--no-edit", c.hash.clone()], mut app.command_log)
-            if rc == 0 { app.set_toast("Reverted ${c.short_hash}", false); app.refresh() }
-            else { app.set_toast(err.trim().clone(), true) }
+            let job = make_git_job(mut app, ["revert", "--no-edit", c.hash.clone()], BG_REVERT, "Reverted ${c.short_hash}")
+            app.dispatch_job(move job)
         }
         'c' => {
-            let (rc, _, err) = run_git(app.summary.root, ["cherry-pick", c.hash.clone()], mut app.command_log)
-            if rc == 0 { app.set_toast("Cherry-picked ${c.short_hash}", false); app.refresh() }
-            else { app.set_toast(err.trim().clone(), true) }
+            let job = make_git_job(mut app, ["cherry-pick", c.hash.clone()], BG_CHERRY_PICK, "Cherry-picked ${c.short_hash}")
+            app.dispatch_job(move job)
         }
         'i' => {
             app.open_rebase_plan()
+        }
+        'T' => {
+            app.input_text = ""
+            app.input_cursor = 0
+            app.input_text2 = c.hash.clone()
+            app.input_cursor2 = app.input_text2.len()
+            app.input_focus_alt = false
+            app.modal = .NewTag
+        }
+        ' ' => {
+            let (rc, _, err) = run_git(app.summary.root, ["checkout", "--detach", c.hash.clone()], mut app.command_log)
+            if rc == 0 { app.set_toast("Checked out ${c.short_hash} (detached)", false); app.refresh() }
+            else { app.set_toast(err.trim().clone(), true) }
         }
         _ => (),
     }
@@ -685,9 +981,13 @@ priv fn App.handle_stash_key(mut app: App, code: u32) needs { std.os.Libc, lib.R
     }
 }
 
-priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if code == terminal.KEY_ESCAPE {
+        if app.modal is .AuthToken {
+            app.input_text = ""
+            app.input_cursor = 0
+        }
         app.modal = .None
         return
     }
@@ -696,11 +996,17 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             if code == 'q' || code == '?' { app.modal = .None }
             else if code == 'j' || code == terminal.KEY_DOWN { app.modal_scroll += 1 }
             else if code == 'k' || code == terminal.KEY_UP { if app.modal_scroll > 0 { app.modal_scroll -= 1 } }
-            else if code == terminal.KEY_BACKSPACE { pop_char(mut app.help_query) }
-            else if !ctrl && code >= 32 && code < 127 && code != '/' { app.help_query.push(char_str(code)) }
+            else {
+                let _ = edit_text_key(mut app.help_query, mut app.help_cursor, code, mods, false)
+            }
         }
         .CommandLog => {
             if code == 'q' || code == '@' { app.modal = .None }
+            else if code == 'j' || code == terminal.KEY_DOWN { app.modal_scroll += 1 }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_scroll > 0 { app.modal_scroll -= 1 } }
+        }
+        .CommandOutput => {
+            if code == 'q' || code == '@' || code == terminal.KEY_ENTER { app.modal = .None }
             else if code == 'j' || code == terminal.KEY_DOWN { app.modal_scroll += 1 }
             else if code == 'k' || code == terminal.KEY_UP { if app.modal_scroll > 0 { app.modal_scroll -= 1 } }
         }
@@ -713,9 +1019,27 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
                 let prev = lib.cwd() catch { lib.Pass {} => "" }
                 if change_dir(target) && is_git_repo() {
                     app.modal = .None
+                    app.prs = []
+                    app.pr_status_attempted = false
+                    app.marked_ref = .None
+                    app.redo_stack = []
+                    app.staging_mode = false
+                    app.conflict_mode = false
+                    app.filter_query = ""
+                    app.filter_cursor = 0
+                    app.filter_active = false
+                    app.collapsed_dirs = Set.new()
+                    app.pending_editor_cmd = ""
+                    app.file_sel = 0
+                    app.branch_sel = 0
+                    app.remote_sel = 0
+                    app.tag_sel = 0
+                    app.commit_sel = 0
+                    app.stash_sel = 0
                     app.refresh()
                     app.config = Config.load(app.summary.git_dir, app.summary.root)
                     app.soft_wrap = app.config.soft_wrap
+                    app.graph_viewer_all = app.config.commit_graph_scope is .All
                     sort_files(mut app.files, app.config.file_sort)
                     app.sort_branches()
                     app.rebuild_derived()
@@ -733,42 +1057,81 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             if code == terminal.KEY_TAB { app.commit_focus_body = !app.commit_focus_body }
             else if code == terminal.KEY_ENTER && (!app.commit_focus_body || ctrl) {
                 app.execute_commit()
-            } else if code == terminal.KEY_BACKSPACE {
-                if app.commit_focus_body { pop_char(mut app.commit_body) } else { pop_char(mut app.commit_summary) }
-            } else if code == terminal.KEY_ENTER && app.commit_focus_body {
-                app.commit_body.push("\n")
-            } else if !ctrl && code >= 32 && code < 127 {
-                if app.commit_focus_body { app.commit_body.push(char_str(code)) } else { app.commit_summary.push(char_str(code)) }
+            } else if app.commit_focus_body {
+                if !edit_text_key(mut app.commit_body, mut app.commit_body_cursor, code, mods, true) {
+                    if code == 'g' && ctrl { app.ai_generate_commit_field() }
+                }
+            } else {
+                if !edit_text_key(mut app.commit_summary, mut app.commit_cursor, code, mods, false) {
+                    if code == 'g' && ctrl { app.ai_generate_commit_field() }
+                }
+            }
+        }
+        .RebaseReword => {
+            if code == terminal.KEY_TAB { app.commit_focus_body = !app.commit_focus_body }
+            else if code == terminal.KEY_ENTER && (!app.commit_focus_body || ctrl) {
+                let n = app.rebase_items.len()
+                if app.rebase_reword_index < n {
+                    let msg = join_commit_message(app.commit_summary.clone(), app.commit_body.clone())
+                    app.rebase_items[app.rebase_reword_index].message = msg
+                    app.rebase_items[app.rebase_reword_index].action = .Reword
+                    app.rebase_items[app.rebase_reword_index].subject = app.commit_summary.trim().clone()
+                }
+                app.modal = .RebasePlan
+            } else if app.commit_focus_body {
+                let _ = edit_text_key(mut app.commit_body, mut app.commit_body_cursor, code, mods, true)
+            } else {
+                let _ = edit_text_key(mut app.commit_summary, mut app.commit_cursor, code, mods, false)
             }
         }
         .NewBranch => {
             if code == terminal.KEY_ENTER {
                 let name = app.input_text.trim().clone()
                 if !name.is_empty() {
-                    let (rc, _, err) = run_git(app.summary.root, ["checkout", "-b", name.clone()], mut app.command_log)
+                    if !is_safe_ref_arg(name) {
+                        app.set_toast("Invalid branch name", true)
+                        app.modal = .None
+                        return
+                    }
+                    let (rc, _, err) = run_git(app.summary.root, ["checkout", "-b", name.clone(), "--"], mut app.command_log)
                     app.modal = .None
                     if rc == 0 { app.set_toast("Created branch $name", false); app.refresh() }
                     else { app.set_toast(err.trim().clone(), true) }
                 }
-            } else if code == terminal.KEY_BACKSPACE {
-                pop_char(mut app.input_text)
-            } else if !ctrl && code >= 32 && code < 127 {
-                app.input_text.push(char_str(code))
+            } else {
+                let _ = edit_text_key(mut app.input_text, mut app.input_cursor, code, mods, false)
             }
         }
         .ConfirmDiscard => {
             if code == 'y' || code == terminal.KEY_ENTER {
                 let p = app.confirm_target.clone()
+                let raw = app.confirm_raw_path.clone()
                 if app.confirm_flag {
-                    try {
-                        std.sys.Fs.remove("${app.summary.root}/$p")?
+                    let safe = if raw.len() > 0 { is_safe_repo_rel_bytes(raw.view_of()) } else { is_safe_repo_rel_path(p) }
+                    if !safe {
+                        app.modal = .None
+                        app.set_toast("Refused unsafe path for deletion", true)
+                        return
+                    }
+                    let full_raw: Vec<u8> = if raw.len() > 0 {
+                        let b = std.bytes.Bytes.with_capacity(app.summary.root.len + 1 + raw.len())
+                        b.push_str(app.summary.root)
+                        b.push_byte('/')
+                        b.push_bytes(raw.view_of())
+                        std.bytes.Bytes.into_vec(move b)
+                    } else {
+                        std.bytes.of_str("${app.summary.root}/$p")
+                    }
+                    let removed = try { std.os.unlink_bytes(full_raw.view_of())?; true } catch { std.os.Errno { .. } => false }
+                    if removed {
                         app.staging_mode = false
+                        app.conflict_mode = false
                         app.set_toast("Removed untracked $p", false)
-                    } catch {
-                        std.sys.IoError { .. } => app.set_toast("Failed to remove $p", true),
+                    } else {
+                        app.set_toast("Failed to remove $p", true)
                     }
                 } else {
-                    let (rc, _, err) = run_git(app.summary.root, ["checkout", "--", p.clone()], mut app.command_log)
+                    let (rc, _, err) = run_git_path(app.summary.root, app.summary.git_dir, ["restore", "--worktree"], p.clone(), raw, mut app.command_log)
                     if rc == 0 { app.set_toast("Discarded $p", false) } else { app.set_toast(err.trim().clone(), true) }
                 }
                 app.modal = .None
@@ -778,7 +1141,8 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
         .ConfirmDeleteBranch => {
             if code == 'y' || code == terminal.KEY_ENTER {
                 let b = app.confirm_target.clone()
-                let (rc, _, err) = run_git(app.summary.root, ["branch", "-D", b.clone()], mut app.command_log)
+                if !is_safe_ref_arg(b) { app.modal = .None; app.set_toast("Refused invalid branch name", true); return }
+                let (rc, _, err) = run_git(app.summary.root, ["branch", "-D", "--", b.clone()], mut app.command_log)
                 app.modal = .None
                 if rc == 0 { app.set_toast("Deleted $b", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
             } else if code == 'n' { app.modal = .None }
@@ -799,10 +1163,9 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
         }
         .ConfirmHardReset => {
             if code == 'y' || code == terminal.KEY_ENTER {
-                let (rc, _, err) = run_git(app.summary.root, ["reset", "--hard", app.confirm_target.clone()], mut app.command_log)
+                let job = make_git_job(mut app, ["reset", "--hard", app.confirm_target.clone()], BG_RESET, "Reset --hard complete")
                 app.modal = .None
-                if rc == 0 { app.set_toast("Reset --hard complete", false); app.refresh() }
-                else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+                app.dispatch_job(move job)
             } else if code == 'n' { app.modal = .None }
         }
         .ResetMenu => {
@@ -813,9 +1176,9 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
                     app.modal = .ConfirmHardReset
                 } else {
                     let mode = if app.modal_cursor == 0 { "--soft" } else { "--mixed" }
-                    let (rc, _, err) = run_git(app.summary.root, ["reset", mode.clone(), app.confirm_target.clone()], mut app.command_log)
+                    let job = make_git_job(mut app, ["reset", mode.clone(), app.confirm_target.clone()], BG_RESET, "Reset $mode complete")
                     app.modal = .None
-                    if rc == 0 { app.set_toast("Reset $mode complete", false); app.refresh() } else { app.set_toast(err.trim().clone(), true) }
+                    app.dispatch_job(move job)
                 }
             }
         }
@@ -840,26 +1203,19 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
             else if code == terminal.KEY_ENTER {
                 let p = app.confirm_target.clone()
-                if app.modal_cursor == 0 {
-                    let (rc1, _, err1) = run_git(app.summary.root, ["checkout", "--ours", "--", p.clone()], mut app.command_log)
+                let raw = app.confirm_raw_path.clone()
+                if app.modal_cursor == 0 || app.modal_cursor == 1 {
+                    let side = if app.modal_cursor == 0 { "--ours" } else { "--theirs" }
+                    let (rc1, _, err1) = run_git_path(app.summary.root, app.summary.git_dir, ["checkout", side], p.clone(), raw.clone(), mut app.command_log)
                     if rc1 != 0 {
                         app.set_toast(clip_text(err1.trim().clone(), 80), true)
                     } else {
-                        let (rc2, _, err2) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
-                        if rc2 == 0 { app.set_toast("Resolved $p with ours", false) }
-                        else { app.set_toast(clip_text(err2.trim().clone(), 80), true) }
-                    }
-                } else if app.modal_cursor == 1 {
-                    let (rc1, _, err1) = run_git(app.summary.root, ["checkout", "--theirs", "--", p.clone()], mut app.command_log)
-                    if rc1 != 0 {
-                        app.set_toast(clip_text(err1.trim().clone(), 80), true)
-                    } else {
-                        let (rc2, _, err2) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
-                        if rc2 == 0 { app.set_toast("Resolved $p with theirs", false) }
+                        let (rc2, _, err2) = run_git_path(app.summary.root, app.summary.git_dir, ["add"], p.clone(), raw, mut app.command_log)
+                        if rc2 == 0 { app.set_toast("Resolved $p with ${if app.modal_cursor == 0 { "ours" } else { "theirs" }}", false) }
                         else { app.set_toast(clip_text(err2.trim().clone(), 80), true) }
                     }
                 } else {
-                    let (rc, _, err) = run_git(app.summary.root, ["add", "--", p.clone()], mut app.command_log)
+                    let (rc, _, err) = run_git_path(app.summary.root, app.summary.git_dir, ["add"], p.clone(), raw, mut app.command_log)
                     if rc == 0 { app.set_toast("Marked $p resolved", false) }
                     else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
                 }
@@ -871,47 +1227,244 @@ priv fn App.handle_modal_key(mut app: App, code: u32, mods: u8) needs { std.os.L
             let n = app.rebase_items.len()
             if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.rebase_cursor + 1 < n { app.rebase_cursor += 1 } }
             else if code == 'k' || code == terminal.KEY_UP { if app.rebase_cursor > 0 { app.rebase_cursor -= 1 } }
-            else if app.rebase_cursor < n {
+            else if ctrl && (code == 'j' || code == 'J') {
+                if app.rebase_cursor + 1 < n {
+                    let t = app.rebase_items[app.rebase_cursor].clone()
+                    app.rebase_items[app.rebase_cursor] = app.rebase_items[app.rebase_cursor + 1].clone()
+                    app.rebase_items[app.rebase_cursor + 1] = t
+                    app.rebase_cursor += 1
+                }
+            } else if ctrl && (code == 'k' || code == 'K') {
+                if app.rebase_cursor > 0 {
+                    let t = app.rebase_items[app.rebase_cursor].clone()
+                    app.rebase_items[app.rebase_cursor] = app.rebase_items[app.rebase_cursor - 1].clone()
+                    app.rebase_items[app.rebase_cursor - 1] = t
+                    app.rebase_cursor -= 1
+                }
+            } else if app.rebase_cursor < n {
                 if code == 'p' { app.rebase_items[app.rebase_cursor].action = .Pick }
                 else if code == 'd' { app.rebase_items[app.rebase_cursor].action = .Drop }
                 else if code == 's' { app.rebase_items[app.rebase_cursor].action = .Squash }
                 else if code == 'f' { app.rebase_items[app.rebase_cursor].action = .Fixup }
-                else if code == 'r' { app.rebase_items[app.rebase_cursor].action = .Reword }
                 else if code == 'e' { app.rebase_items[app.rebase_cursor].action = .Edit }
-                else if code == terminal.KEY_ENTER {
-                    app.modal = .None
-                    app.set_toast("Rebase plan preview (${app.rebase_items.len()} commits; exec pending)", false)
+                else if code == 'r' {
+                    let it = app.rebase_items[app.rebase_cursor]
+                    let msg = if !it.message.is_empty() { it.message.clone() } else { load_commit_message_in_process(it.hash.clone()) }
+                    let (sum, body) = split_commit_message(msg)
+                    app.commit_summary = if sum.is_empty() { it.subject.clone() } else { sum }
+                    app.commit_body = body
+                    app.commit_cursor = app.commit_summary.len()
+                    app.commit_body_cursor = app.commit_body.len()
+                    app.commit_focus_body = false
+                    app.rebase_reword_index = app.rebase_cursor
+                    app.modal = .RebaseReword
+                } else if code == terminal.KEY_ENTER {
+                    app.execute_rebase_plan()
                 }
+            }
+        }
+        .OperationMenu => {
+            let n = app.operation_items.len()
+            if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.modal_cursor + 1 < n { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER && app.modal_cursor < app.operation_kinds.len() {
+                let kind = app.operation_kinds[app.modal_cursor]
+                app.modal = .None
+                app.run_operation(kind)
+            }
+        }
+        .UndoPicker => {
+            let n = app.undo_entries.len()
+            if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.modal_cursor + 1 < n { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER && app.modal_cursor < n {
+                let e = app.undo_entries[app.modal_cursor]
+                if e.old_oid.eq(app.summary.head_oid) {
+                    app.set_toast("Already at the state before ${e.selector}", false)
+                    app.modal = .None
+                } else {
+                    app.confirm_target = e.old_oid.clone()
+                    app.confirm_label = "${e.selector} ${short_hash_of(e.new_oid)} ${e.message}"
+                    app.modal = .ConfirmUndo
+                }
+            }
+        }
+        .ConfirmUndo => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                let target = app.confirm_target.clone()
+                app.execute_undo(target)
+            } else if code == 'n' { app.modal = .None }
+        }
+        .AddRemote => {
+            if code == terminal.KEY_TAB { app.input_focus_alt = !app.input_focus_alt }
+            else if code == terminal.KEY_ENTER {
+                let name = app.input_text.trim().clone()
+                let url = app.input_text2.trim().clone()
+                if name.is_empty() || url.is_empty() {
+                    app.set_toast("Remote name and URL are required", true)
+                } else if !is_safe_ref_arg(name) || !is_safe_ref_arg(url) {
+                    app.set_toast("Remote name and URL cannot start with '-'", true)
+                } else {
+                    let (rc, _, err) = run_git(app.summary.root, ["remote", "add", "--", name.clone(), url.clone()], mut app.command_log)
+                    app.modal = .None
+                    if rc == 0 { app.set_toast("Added remote $name", false); app.refresh() }
+                    else { app.set_toast(err.trim().clone(), true) }
+                }
+            } else if app.input_focus_alt {
+                let _ = edit_text_key(mut app.input_text2, mut app.input_cursor2, code, mods, false)
+            } else {
+                let _ = edit_text_key(mut app.input_text, mut app.input_cursor, code, mods, false)
+            }
+        }
+        .EditRemote => {
+            if code == terminal.KEY_ENTER {
+                let url = app.input_text.trim().clone()
+                if !url.is_empty() {
+                    if !is_safe_ref_arg(app.confirm_target) || !is_safe_ref_arg(url) {
+                        app.set_toast("Remote name and URL cannot start with '-'", true)
+                        app.modal = .None
+                        return
+                    }
+                    let (rc, _, err) = run_git(app.summary.root, ["remote", "set-url", "--", app.confirm_target.clone(), url.clone()], mut app.command_log)
+                    app.modal = .None
+                    if rc == 0 { app.set_toast("Updated remote URL", false); app.refresh() }
+                    else { app.set_toast(err.trim().clone(), true) }
+                }
+            } else {
+                let _ = edit_text_key(mut app.input_text, mut app.input_cursor, code, mods, false)
+            }
+        }
+        .ConfirmRemoveRemote => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                if !is_safe_ref_arg(app.confirm_target) { app.modal = .None; app.set_toast("Refused invalid remote name", true); return }
+                let (rc, _, err) = run_git(app.summary.root, ["remote", "remove", "--", app.confirm_target.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Removed remote ${app.confirm_target}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true) }
+            } else if code == 'n' { app.modal = .None }
+        }
+        .NewTag => {
+            if code == terminal.KEY_TAB { app.input_focus_alt = !app.input_focus_alt }
+            else if code == terminal.KEY_ENTER {
+                let name = app.input_text.trim().clone()
+                let target = app.input_text2.trim().clone()
+                if name.is_empty() {
+                    app.set_toast("Tag name cannot be empty", true)
+                } else if !is_safe_ref_arg(name) || (!target.is_empty() && !is_safe_ref_arg(target)) {
+                    app.set_toast("Tag name and target cannot start with '-'", true)
+                } else {
+                    let args: Vec<str> = ["tag", "--", name.clone()]
+                    if !target.is_empty() { args.push(target.clone()) }
+                    let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
+                    app.modal = .None
+                    if rc == 0 { app.set_toast("Created tag $name", false); app.refresh() }
+                    else { app.set_toast(err.trim().clone(), true) }
+                }
+            } else if app.input_focus_alt {
+                let _ = edit_text_key(mut app.input_text2, mut app.input_cursor2, code, mods, false)
+            } else {
+                let _ = edit_text_key(mut app.input_text, mut app.input_cursor, code, mods, false)
+            }
+        }
+        .ConfirmDeleteTag => {
+            if code == 'y' || code == terminal.KEY_ENTER {
+                if !is_safe_ref_arg(app.confirm_target) { app.modal = .None; app.set_toast("Refused invalid tag name", true); return }
+                let (rc, _, err) = run_git(app.summary.root, ["tag", "-d", "--", app.confirm_target.clone()], mut app.command_log)
+                app.modal = .None
+                if rc == 0 { app.set_toast("Deleted tag ${app.confirm_target}", false); app.refresh() }
+                else { app.set_toast(err.trim().clone(), true) }
+            } else if code == 'n' { app.modal = .None }
+        }
+        .AuthMenu => {
+            let n = app.auth_menu_items.len()
+            if code == 'j' || code == terminal.KEY_DOWN { if n > 0 && app.modal_cursor + 1 < n { app.modal_cursor += 1 } }
+            else if code == 'k' || code == terminal.KEY_UP { if app.modal_cursor > 0 { app.modal_cursor -= 1 } }
+            else if code == terminal.KEY_ENTER {
+                if app.modal_cursor == 0 { app.start_auth_cli_login() }
+                else if app.modal_cursor == 1 {
+                    app.input_text = ""
+                    app.input_cursor = 0
+                    app.modal = .AuthToken
+                } else if app.modal_cursor == 2 { app.show_auth_status() }
+            }
+        }
+        .AuthToken => {
+            if code == terminal.KEY_ENTER {
+                let tok = app.input_text.trim().clone()
+                app.input_text = ""
+                app.input_cursor = 0
+                app.submit_auth_token(tok)
+            } else {
+                let _ = edit_text_key(mut app.input_text, mut app.input_cursor, code, mods, false)
             }
         }
         .None => (),
     }
 }
 
-priv fn App.execute_commit(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.open_commit_dialog(mut app: App, amend: bool, no_verify: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    app.commit_summary = ""
+    app.commit_body = ""
+    app.commit_focus_body = false
+    app.commit_amend = amend
+    app.commit_no_verify = no_verify
+    if amend && app.commits.len() > 0 {
+        let msg = load_commit_message_in_process(app.summary.head_oid.clone())
+        let (sum, body) = split_commit_message(msg)
+        app.commit_summary = if sum.is_empty() { app.commits[0].subject.clone() } else { sum }
+        app.commit_body = body
+    }
+    if app.config.prepare_commit_msg_hook {
+        let current = join_commit_message(app.commit_summary.clone(), app.commit_body.clone())
+        let hooked = run_prepare_commit_msg_hook(
+            app.summary.root,
+            app.summary.git_dir,
+            current,
+            amend,
+            app.summary.head_oid.clone(),
+            mut app.command_log,
+        )
+        let (sum2, body2) = split_commit_message(hooked)
+        app.commit_summary = sum2
+        app.commit_body = body2
+    }
+    app.commit_cursor = app.commit_summary.len()
+    app.commit_body_cursor = app.commit_body.len()
+    app.modal = .Commit
+    if !app.config.ai_command.trim().is_empty() {
+        if app.config.ai_commit_auto_title && app.commit_summary.is_empty() {
+            app.commit_focus_body = false
+            app.ai_generate_commit_field()
+        }
+        if app.config.ai_commit_auto_description && app.commit_body.is_empty() {
+            app.commit_focus_body = true
+            app.ai_generate_commit_field()
+            app.commit_focus_body = false
+        }
+    }
+}
+
+priv fn App.execute_commit(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let summary = app.commit_summary.trim().clone()
-    if summary.is_empty() && !app.commit_amend {
+    if summary.is_empty() {
         app.set_toast("Commit summary cannot be empty", true)
         return
     }
     let args: Vec<str> = ["commit"]
     if app.commit_amend { args.push("--amend") }
-    if !summary.is_empty() {
+    if app.commit_no_verify { args.push("--no-verify") }
+    args.push("-m")
+    args.push(summary)
+    let body = app.commit_body.trim().clone()
+    if !body.is_empty() {
         args.push("-m")
-        args.push(summary)
+        args.push(body)
     }
-    if !app.commit_body.trim().is_empty() {
-        args.push("-m")
-        args.push(app.commit_body.trim().clone())
-    }
-    let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
     app.modal = .None
-    if rc == 0 {
-        app.set_toast(if app.commit_amend { "Amended commit" } else { "Committed changes" }, false)
-        app.refresh()
-    } else {
-        app.set_toast(clip_text(err.trim().clone(), 80), true)
-    }
+    app.commit_no_verify = false
+    let ctx = if app.commit_amend { "Amended commit" } else { "Committed changes" }
+    let job = make_git_job(mut app, args, BG_OPERATION, ctx)
+    app.dispatch_job(move job)
 }
 
 priv fn App.open_rebase_plan(mut app: App) {
@@ -933,6 +1486,459 @@ priv fn App.open_rebase_plan(mut app: App) {
     app.modal = .RebasePlan
 }
 
+priv fn App.execute_rebase_plan(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if app.rebase_items.len() == 0 {
+        app.modal = .None
+        return
+    }
+    let nonce = std.sys.Clock.now()
+    let nonce_s = std.text.show(nonce)
+    let todo = std.bytes.Bytes.with_capacity(256)
+    let cleanup: Vec<str> = []
+    for it in app.rebase_items {
+        if !is_hex_oid(it.hash) {
+            cleanup_bg_files(cleanup)
+            app.set_toast("Refused invalid commit hash in rebase plan", true)
+            app.modal = .None
+            return
+        }
+        todo.push_str(it.action.word())
+        todo.push_byte(' ')
+        todo.push_str(it.hash)
+        todo.push_byte(' ')
+        todo.push_str(single_line(it.subject))
+        todo.push_byte('\n')
+        if it.action is .Reword {
+            let msg = if !it.message.is_empty() { it.message.clone() } else { load_commit_message_in_process(it.hash.clone()) }
+            let .Some(msg_path) = write_private_temp(app.summary.git_dir, ".bliggity_reword_${nonce_s}_", it.hash.clone(), msg) else {
+                cleanup_bg_files(cleanup)
+                app.set_toast("Could not write private reword message", true)
+                app.modal = .None
+                return
+            }
+            cleanup.push(msg_path)
+        }
+    }
+    let todo_s = todo.to_str() ?? ""
+    let .Some(todo_path) = write_private_temp(app.summary.git_dir, ".bliggity_todo_", nonce_s.clone(), todo_s) else {
+        cleanup_bg_files(cleanup)
+        app.set_toast("Could not write rebase todo", true)
+        app.modal = .None
+        return
+    }
+    cleanup.push(todo_path.clone())
+    let exe = if app.exe_path.is_empty() { "bliggity" } else { app.exe_path.clone() }
+    let seq_editor = "${shell_quote(exe)} --sequence-editor ${shell_quote(todo_path)}"
+    let commit_editor = "${shell_quote(exe)} --rebase-editor ${shell_quote(app.summary.git_dir)} ${shell_quote(nonce_s)}"
+    let args: Vec<str> = ["rebase", "-i"]
+    if app.rebase_base_hash.eq("--root") {
+        args.push("--root")
+    } else if is_hex_oid(app.rebase_base_hash) {
+        args.push(app.rebase_base_hash.clone())
+    } else {
+        cleanup_bg_files(cleanup)
+        app.set_toast("Refused invalid rebase base commit", true)
+        app.modal = .None
+        return
+    }
+    app.job_counter += 1
+    let job = BgJob {
+        id: app.job_counter,
+        kind: BG_REBASE_PLAN,
+        program: "git",
+        args: args,
+        cwd: app.summary.root.clone(),
+        label: "git ${std.text.join(args, " ")}",
+        env_keys: ["GIT_SEQUENCE_EDITOR", "GIT_EDITOR"],
+        env_vals: [seq_editor, commit_editor],
+        cleanup: cleanup,
+        timeout_ms: 120_000,
+        context: "Rebase complete",
+    }
+    app.modal = .None
+    app.dispatch_job(move job)
+}
+
+priv fn App.open_conflict_or_operation(mut app: App) {
+    if app.summary.state is .Clean {
+        if app.focus is .Files {
+            let vis = app.visible_files()
+            if app.file_sel < vis.len() && vis[app.file_sel].conflict {
+                app.confirm_target = vis[app.file_sel].path.clone()
+                app.confirm_raw_path = vis[app.file_sel].raw_path.clone()
+                app.modal_cursor = 0
+                app.modal = .ConflictMenu
+                return
+            }
+        }
+        app.set_toast("No merge or rebase in progress", false)
+        return
+    }
+    app.operation_items = []
+    app.operation_kinds = []
+    match app.summary.state {
+        .Merging => {
+            app.operation_items.push("Continue merge")
+            app.operation_kinds.push(1)
+            app.operation_items.push("Abort merge")
+            app.operation_kinds.push(2)
+        }
+        .Rebasing => {
+            app.operation_items.push("Continue rebase")
+            app.operation_kinds.push(1)
+            app.operation_items.push("Skip commit")
+            app.operation_kinds.push(3)
+            app.operation_items.push("Abort rebase")
+            app.operation_kinds.push(2)
+        }
+        .CherryPicking => {
+            app.operation_items.push("Continue cherry-pick")
+            app.operation_kinds.push(1)
+            app.operation_items.push("Skip commit")
+            app.operation_kinds.push(3)
+            app.operation_items.push("Abort cherry-pick")
+            app.operation_kinds.push(2)
+        }
+        .Reverting => {
+            app.operation_items.push("Continue revert")
+            app.operation_kinds.push(1)
+            app.operation_items.push("Skip commit")
+            app.operation_kinds.push(3)
+            app.operation_items.push("Abort revert")
+            app.operation_kinds.push(2)
+        }
+        .Bisecting => {
+            app.operation_items.push("Reset bisect")
+            app.operation_kinds.push(4)
+        }
+        .Clean => (),
+    }
+    app.modal_cursor = 0
+    app.modal = .OperationMenu
+}
+
+priv fn App.run_operation(mut app: App, kind: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let state = app.summary.state
+    let args: Vec<str> = []
+    if kind == 1 {
+        if app.summary.conflict_count > 0 {
+            app.set_toast("Resolve and stage all conflicts first", true)
+            return
+        }
+        match state {
+            .Merging => { args.push("merge"); args.push("--continue") }
+            .Rebasing => { args.push("rebase"); args.push("--continue") }
+            .CherryPicking => { args.push("cherry-pick"); args.push("--continue") }
+            .Reverting => { args.push("revert"); args.push("--continue") }
+            _ => (),
+        }
+    } else if kind == 2 {
+        match state {
+            .Merging => { args.push("merge"); args.push("--abort") }
+            .Rebasing => { args.push("rebase"); args.push("--abort") }
+            .CherryPicking => { args.push("cherry-pick"); args.push("--abort") }
+            .Reverting => { args.push("revert"); args.push("--abort") }
+            _ => (),
+        }
+    } else if kind == 3 {
+        match state {
+            .Rebasing => { args.push("rebase"); args.push("--skip") }
+            .CherryPicking => { args.push("cherry-pick"); args.push("--skip") }
+            .Reverting => { args.push("revert"); args.push("--skip") }
+            _ => (),
+        }
+    } else if kind == 4 {
+        args.push("bisect")
+        args.push("reset")
+    }
+    if args.len() == 0 { return }
+    app.job_counter += 1
+    let use_editor_env = kind == 1
+    let job = BgJob {
+        id: app.job_counter,
+        kind: BG_OPERATION,
+        program: "git",
+        args: args,
+        cwd: app.summary.root.clone(),
+        label: "git ${std.text.join(args, " ")}",
+        env_keys: if use_editor_env { ["GIT_EDITOR"] } else { [] },
+        env_vals: if use_editor_env { ["true"] } else { [] },
+        timeout_ms: 120_000,
+        context: "Operation complete",
+    }
+    app.dispatch_job(move job)
+}
+
+priv fn App.open_conflict_resolver(mut app: App, path: str, raw: Vec<u8>) needs { std.os.Libc } {
+    if !is_safe_repo_rel_path(path) {
+        app.set_toast("Refused unsafe path for conflict resolver", true)
+        return
+    }
+    let .Some(bytes) = read_repo_file_nofollow(app.summary.root, path, 4_194_304) else {
+        app.set_toast("Cannot open conflicted file safely: $path", true)
+        return
+    }
+    let text = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => "" }
+    let blocks = parse_conflicts(text)
+    if blocks.len() == 0 {
+        app.set_toast("No conflict markers in $path", false)
+        return
+    }
+    app.conflict_mode = true
+    app.staging_mode = false
+    app.conflict_file = path.clone()
+    app.conflict_raw_path = raw.clone()
+    app.conflict_blocks = blocks
+    app.conflict_index = 0
+    app.conflict_undo = []
+    app.conflict_undo.push(text)
+    app.modal = .None
+}
+
+priv fn App.handle_conflict_key(mut app: App, code: u32, mods: u8) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if ctrl { return }
+    if code == terminal.KEY_ESCAPE || code == 'q' {
+        app.conflict_mode = false
+        app.conflict_blocks = []
+        app.conflict_undo = []
+        return
+    }
+    let n = app.conflict_blocks.len()
+    if code == 'j' || code == terminal.KEY_DOWN {
+        if n > 0 && app.conflict_index + 1 < n { app.conflict_index += 1 }
+        return
+    }
+    if code == 'k' || code == terminal.KEY_UP {
+        if app.conflict_index > 0 { app.conflict_index -= 1 }
+        return
+    }
+    if code == 'u' || code == 'U' {
+        if app.conflict_undo.len() > 1 {
+            let _ = app.conflict_undo.pop() catch { std.NotFound { .. } => "" }
+            let prev = app.conflict_undo[app.conflict_undo.len() - 1].clone()
+            if !write_repo_file_nofollow(app.summary.root, app.conflict_file, prev.clone()) {
+                app.set_toast("Failed to undo conflict resolution safely", true)
+                return
+            }
+            app.conflict_blocks = parse_conflicts(prev)
+            if app.conflict_index >= app.conflict_blocks.len() && app.conflict_blocks.len() > 0 { app.conflict_index = app.conflict_blocks.len() - 1 }
+            app.set_toast("Undid conflict resolution", false)
+        }
+        return
+    }
+    let choice: Option<ConflictChoice> = if code == 'o' { .Some(.Ours) } else if code == 't' { .Some(.Theirs) } else if code == 'b' { .Some(.Both) } else if code == 'B' { .Some(.BothReversed) } else { .None }
+    if choice is .Some(ch) && app.conflict_blocks.len() > 0 {
+        let .Some(raw_bytes) = read_repo_file_nofollow(app.summary.root, app.conflict_file, 4_194_304) else {
+            app.set_toast("Cannot read conflicted file safely", true)
+            return
+        }
+        let text = std.text.from_utf8_slice(raw_bytes.view_of()) catch { std.Malformed { .. } => "" }
+        let resolved_opt = resolve_conflict_text(text, app.conflict_index, ch)
+        if resolved_opt is .Some(resolved) {
+            app.conflict_undo.push(text)
+            if app.conflict_undo.len() > 32 {
+                let _ = try { app.conflict_undo.remove(0)? } catch { std.NotFound { .. } => "" }
+            }
+            if !write_repo_file_nofollow(app.summary.root, app.conflict_file, resolved.clone()) {
+                app.set_toast("Failed to write resolved conflict safely", true)
+                return
+            }
+            app.conflict_blocks = parse_conflicts(resolved)
+            if app.conflict_blocks.len() == 0 {
+                let (rc, _, err) = run_git_path(app.summary.root, app.summary.git_dir, ["add"], app.conflict_file.clone(), app.conflict_raw_path.clone(), mut app.command_log)
+                app.conflict_mode = false
+                app.conflict_undo = []
+                if rc == 0 {
+                    app.set_toast("Resolved and staged ${app.conflict_file}", false)
+                } else {
+                    app.set_toast(clip_text(err.trim().clone(), 80), true)
+                }
+                app.refresh()
+            } else {
+                if app.conflict_index >= app.conflict_blocks.len() { app.conflict_index = app.conflict_blocks.len() - 1 }
+                app.set_toast("Resolved block (${app.conflict_blocks.len()} left)", false)
+            }
+        }
+    }
+}
+
+priv fn App.open_undo_picker(mut app: App) needs { std.sys.Fs } {
+    let all = load_reflog(app.summary.git_dir)
+    let filtered: Vec<ReflogEntry> = []
+    for e in all {
+        let zeros = e.old_oid.starts_with("0000000000")
+        if !zeros && !e.message.starts_with("reset: moving to") {
+            filtered.push(e.clone())
+            if filtered.len() >= 100 { break }
+        }
+    }
+    if filtered.len() == 0 {
+        app.set_toast("No undo history in HEAD reflog", false)
+        return
+    }
+    app.undo_entries = filtered
+    app.modal_cursor = 0
+    app.modal = .UndoPicker
+}
+
+priv fn App.execute_undo(mut app: App, target: str) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if !is_hex_oid(target) {
+        app.modal = .None
+        app.set_toast("Refused invalid reflog target", true)
+        return
+    }
+    let before = app.summary.head_oid.clone()
+    let (rc, _, err) = run_git(app.summary.root, ["reset", "--soft", target.clone()], mut app.command_log)
+    app.modal = .None
+    if rc == 0 {
+        if !before.is_empty() && !before.eq(target) { app.redo_stack.push(before) }
+        app.set_toast("Undid to ${short_hash_of(target)} (changes kept staged)", false)
+        app.refresh()
+    } else {
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.redo_last(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let target = app.redo_stack.pop() catch { std.NotFound { .. } => {
+        app.set_toast("Nothing to redo", false)
+        return
+    } }
+    if !is_hex_oid(target) {
+        app.set_toast("Refused invalid redo target", true)
+        return
+    }
+    let (rc, _, err) = run_git(app.summary.root, ["reset", "--soft", target.clone()], mut app.command_log)
+    if rc == 0 {
+        app.set_toast("Redid to ${short_hash_of(target)} (changes kept staged)", false)
+        app.refresh()
+    } else {
+        app.redo_stack.push(target)
+        app.set_toast(clip_text(err.trim().clone(), 80), true)
+    }
+}
+
+priv fn App.default_remote_name(app: App) -> str {
+    for r in app.remotes {
+        if r.name.eq("origin") { return r.name.clone() }
+    }
+    if app.remotes.len() > 0 { return app.remotes[0].name.clone() }
+    ""
+}
+
+priv fn App.open_editor(mut app: App) needs { std.sys.Env, std.os.Libc, lib.ReadSys, lib.StatSys } {
+    let vis = app.visible_files()
+    if !((app.focus is .Files) || app.staging_mode || app.focus is .Main) { return }
+    if app.file_sel >= vis.len() {
+        app.set_toast("No file selected", false)
+        return
+    }
+    let f = vis[app.file_sel]
+    let spec = resolve_editor(app.config)
+    let line: u64 = if app.staging_mode && app.staging_cursor < app.current_diff.lines.len() {
+        let ln = app.current_diff.lines[app.staging_cursor]
+        if ln.new_lineno > 0 { ln.new_lineno } else { 1 }
+    } else { 1 }
+    let script = fill_editor_template(spec.template, f.path.clone(), line)
+    app.pending_editor_cmd = script
+    app.pending_editor_terminal = spec.terminal
+    app.pending_editor_label = f.path.clone()
+    app.set_toast("Opening ${f.path} in editor", false)
+}
+
+priv fn App.run_custom_command(mut app: App, command: str) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    app.job_counter += 1
+    let job = BgJob {
+        id: app.job_counter,
+        kind: BG_CUSTOM_COMMAND,
+        program: "sh",
+        args: ["-c", command.clone()],
+        cwd: app.summary.root.clone(),
+        label: command.clone(),
+        timeout_ms: 120_000,
+        context: command.clone(),
+    }
+    app.dispatch_job(move job)
+}
+
+/// Inserts bracketed-paste text into the active text field, sanitized for the target.
+pub fn App.handle_paste(mut app: App, text: str) -> bool {
+    if app.filter_active {
+        let clean = sanitize_paste(text, false)
+        insert_at(mut app.filter_query, mut app.filter_cursor, clean)
+        app.rebuild_derived()
+        return true
+    }
+    match app.modal {
+        .Help => {
+            let clean = sanitize_paste(text, false)
+            insert_at(mut app.help_query, mut app.help_cursor, clean)
+            true
+        }
+        .Commit => {
+            if app.commit_focus_body {
+                let clean = sanitize_paste(text, true)
+                insert_at(mut app.commit_body, mut app.commit_body_cursor, clean)
+            } else {
+                let clean = sanitize_paste(text, false)
+                insert_at(mut app.commit_summary, mut app.commit_cursor, clean)
+            }
+            true
+        }
+        .RebaseReword => {
+            if app.commit_focus_body {
+                let clean = sanitize_paste(text, true)
+                insert_at(mut app.commit_body, mut app.commit_body_cursor, clean)
+            } else {
+                let clean = sanitize_paste(text, false)
+                insert_at(mut app.commit_summary, mut app.commit_cursor, clean)
+            }
+            true
+        }
+        .NewBranch | .EditRemote => {
+            let clean = sanitize_paste(text, false)
+            insert_at(mut app.input_text, mut app.input_cursor, clean)
+            true
+        }
+        .AddRemote | .NewTag => {
+            let clean = sanitize_paste(text, false)
+            if app.input_focus_alt {
+                insert_at(mut app.input_text2, mut app.input_cursor2, clean)
+            } else {
+                insert_at(mut app.input_text, mut app.input_cursor, clean)
+            }
+            true
+        }
+        .AuthToken => {
+            let clean = sanitize_paste(text, false)
+            insert_at(mut app.input_text, mut app.input_cursor, clean)
+            true
+        }
+        _ => false,
+    }
+}
+
+priv fn App.ai_generate_commit_field(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if app.config.ai_command.trim().is_empty() { return }
+    let staged_diff = load_file_diff_in_process_combined_staged(3)
+    let field = if app.commit_focus_body { "body" } else { "title" }
+    let prompt = build_commit_prompt(app, field, staged_diff)
+    app.job_counter += 1
+    let job = BgJob {
+        id: app.job_counter,
+        kind: BG_AI,
+        program: "sh",
+        args: ["-c", app.config.ai_command.trim().clone()],
+        cwd: app.summary.root.clone(),
+        label: "ai ($field)",
+        stdin_data: prompt,
+        timeout_ms: 120_000,
+        context: field.clone(),
+    }
+    app.dispatch_job(move job)
+}
+
 priv fn App.open_graph_viewer(mut app: App) needs { std.sys.Process } {
     let args: Vec<str> = ["log", "--graph", "--oneline", "--decorate=short", app.config.log_order.graph_flag(), "-n", "200"]
     if app.graph_viewer_all { args.push("--all") }
@@ -946,41 +1952,26 @@ priv fn App.open_graph_viewer(mut app: App) needs { std.sys.Process } {
     }
 }
 
-priv fn App.do_fetch(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.do_fetch(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let args: Vec<str> = ["fetch"]
     if app.config.fetch_prune.arg() is .Some(flag) { args.push(flag) }
-    let (rc, _, err) = run_git(app.summary.root, args, mut app.command_log)
-    if rc == 0 { app.set_toast("Fetched", false); app.refresh() } else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+    let job = make_git_job(mut app, args, BG_FETCH, "Fetched")
+    app.dispatch_job(move job)
 }
 
-priv fn App.do_pull(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let (rc, _, err) = run_git(app.summary.root, ["pull"], mut app.command_log)
-    if rc == 0 { app.set_toast("Pulled", false); app.refresh() } else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+priv fn App.do_pull(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let job = make_git_job(mut app, ["pull"], BG_PULL, "Pulled")
+    app.dispatch_job(move job)
 }
 
-priv fn App.do_push(mut app: App, force_with_lease: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+priv fn App.do_push(mut app: App, force_with_lease: bool) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if force_with_lease {
-        let (rc, _, err) = run_git(app.summary.root, ["push", "--force-with-lease"], mut app.command_log)
-        if rc == 0 { app.set_toast("Force-pushed with lease", false); app.refresh() }
-        else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+        let job = make_git_job(mut app, ["push", "--force-with-lease"], BG_PUSH_FORCE, "Force-pushed with lease")
+        app.dispatch_job(move job)
         return
     }
-    let (ok, rejected, err) = push_smart(app.summary.root, mut app.command_log)
-    if ok {
-        app.set_toast("Pushed", false)
-        app.refresh()
-    } else if rejected {
-        app.confirm_target = clip_text(err.trim().clone(), 70)
-        app.modal = .ConfirmForcePush
-    } else {
-        app.set_toast(clip_text(err.trim().clone(), 80), true)
-    }
-}
-
-priv fn App.undo_last(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let (rc, _, err) = run_git(app.summary.root, ["reset", "--soft", "HEAD@{1}"], mut app.command_log)
-    if rc == 0 { app.set_toast("Undid last HEAD move (changes kept staged)", false); app.refresh() }
-    else { app.set_toast(clip_text(err.trim().clone(), 80), true) }
+    let job = make_git_job(mut app, ["push"], BG_PUSH_SMART, "Pushed")
+    app.dispatch_job(move job)
 }
 
 priv fn App.yank_current(mut app: App) {
@@ -1066,7 +2057,7 @@ pub fn App.move_selection(mut app: App, delta: i64) needs { std.os.Libc, lib.Rea
     }
 }
 
-priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let order: [Focus; 5] = [.Status, .Files, .Branches, .Commits, .Stash]
     let cur: i64 = match app.focus {
         .Status => 0,
@@ -1079,6 +2070,7 @@ priv fn App.cycle_side(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSy
     let next = (cur + delta + 5) % 5
     app.focus = order[next.to_u64()]
     app.refresh_diff()
+    app.maybe_request_prs()
 }
 
 priv fn App.switch_tab(mut app: App, delta: i64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process } {

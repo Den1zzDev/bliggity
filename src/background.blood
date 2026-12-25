@@ -1,0 +1,333 @@
+/// Background job model and result application. Jobs run in a non-blocking child process in
+/// the TUI host loop, keeping navigation and rendering responsive while Git/CLI work runs.
+namespace bliggity
+
+pub const BG_FETCH: u8 = 1;
+pub const BG_PULL: u8 = 2;
+pub const BG_PUSH_SMART: u8 = 3;
+pub const BG_PUSH_FORCE: u8 = 4;
+pub const BG_MERGE: u8 = 5;
+pub const BG_REBASE: u8 = 6;
+pub const BG_CHERRY_PICK: u8 = 7;
+pub const BG_REVERT: u8 = 8;
+pub const BG_RESET: u8 = 9;
+pub const BG_REBASE_PLAN: u8 = 10;
+pub const BG_OPERATION: u8 = 11;
+pub const BG_PR_GITHUB: u8 = 12;
+pub const BG_PR_GITCAFE: u8 = 13;
+pub const BG_CUSTOM_COMMAND: u8 = 14;
+pub const BG_AI: u8 = 15;
+pub const BG_AUTH_OUTPUT: u8 = 16;
+
+pub struct BgJob {
+    pub id: u64 = 0
+    pub kind: u8 = 0
+    pub program: str = "git"
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub label: str = ""
+    pub env_keys: Vec<str> = []
+    pub env_vals: Vec<str> = []
+    pub stdin_data: str = ""
+    pub env_entries: Vec<str> = []
+    pub cleanup: Vec<str> = []
+    pub timeout_ms: u64 = 30_000
+    /// Extra context: success toast, PR provider metadata, AI field, or modal title.
+    pub context: str = ""
+}
+
+pub struct BgResult {
+    pub id: u64 = 0
+    pub kind: u8 = 0
+    pub exit_code: i32 = -1
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub label: str = ""
+    pub context: str = ""
+    pub elapsed_ms: u64 = 0
+    pub failed_to_spawn: bool = false
+    pub cleanup: Vec<str> = []
+}
+
+/// Expands `env_keys`/`env_vals` into a complete environment entry list on the UI thread.
+pub fn prepare_bg_job(move job: BgJob) -> BgJob needs { std.sys.Env } {
+    if job.env_keys.len() == 0 { return job }
+    let base = std.sys.Env.vars()
+    let entries: Vec<str> = []
+    for pair in base {
+        let (k, v) = pair
+        let skip = false
+        for oi in 0..job.env_keys.len() {
+            if job.env_keys[oi].eq(k) { skip = true }
+        }
+        if !skip { entries.push("$k=$v") }
+    }
+    for oi in 0..job.env_keys.len() {
+        entries.push("${job.env_keys[oi]}=${job.env_vals[oi]}")
+    }
+    job.env_entries = entries
+    job
+}
+
+/// Builds a `std.sys.Command` with precomputed environment (no UI-thread services required).
+pub fn build_bg_command(job: BgJob) -> std.sys.Command {
+    std.sys.Command {
+        program: job.program.clone(),
+        args: job.args.clone(),
+        cwd: job.cwd.clone(),
+        env: if job.env_entries.len() == 0 { .None } else { .Some(job.env_entries.clone()) },
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: job.timeout_ms * 1_000_000,
+    }
+}
+
+pub fn cleanup_bg_files(paths: [str]) needs { std.sys.Fs } {
+    for path in paths {
+        let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+    }
+}
+
+pub fn make_git_job(mut app: App, args: Vec<str>, kind: u8, context: str) -> BgJob {
+    app.job_counter += 1
+    let is_net = args.len() > 0 && (args[0] == "fetch" || args[0] == "pull" || args[0] == "push")
+    BgJob {
+        id: app.job_counter,
+        kind,
+        program: "git",
+        args: args.clone(),
+        cwd: app.summary.root.clone(),
+        label: "git ${std.text.join(args, " ")}",
+        timeout_ms: if is_net { 120_000 } else { 30_000 },
+        context: context.clone(),
+    }
+}
+
+/// Dispatches a job: queued for the host loop when background mode is active, otherwise run
+/// synchronously (headless tests and non-interactive callers).
+pub fn App.dispatch_job(mut app: App, move job: BgJob) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let prepared = prepare_bg_job(move job)
+    if app.bg_enabled {
+        if app.busy_label.is_empty() {
+            app.busy_label = "queued ${prepared.label}"
+        }
+        app.pending_jobs.push(move prepared)
+    } else {
+        let result = run_bg_job_blocking(prepared)
+        app.finish_bg_job(result)
+    }
+}
+
+/// Runs a job synchronously with captured output and stdin support (worker or headless path).
+pub fn run_bg_job_blocking(job: BgJob) -> BgResult needs { std.sys.Process } {
+    let cmd = build_bg_command(job.clone())
+    let result = BgResult {
+        id: job.id,
+        kind: job.kind,
+        label: job.label.clone(),
+        context: job.context.clone(),
+        cleanup: job.cleanup.clone(),
+    }
+    if !job.stdin_data.is_empty() {
+        let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => {
+            return BgResult {
+                id: result.id, kind: result.kind, label: result.label, context: result.context,
+                failed_to_spawn: true, cleanup: result.cleanup,
+            }
+        } }
+        let data = std.bytes.of_str(job.stdin_data)
+        let ok = try { child.write_all(data.view_of())?; true } catch { std.sys.IoError { .. } => false }
+        if !ok {
+            child.abort()
+            return BgResult {
+                id: result.id, kind: result.kind, label: result.label, context: result.context,
+                failed_to_spawn: true, cleanup: result.cleanup,
+            }
+        }
+        child.close_stdin()
+        let out = try { child.close()? } catch { std.sys.IoError { .. } => {
+            return BgResult {
+                id: result.id, kind: result.kind, label: result.label, context: result.context,
+                failed_to_spawn: true, cleanup: result.cleanup,
+            }
+        } }
+        finish_result_from_output(result, out.status, out.stdout, out.stderr, out.elapsed_ms)
+    } else {
+        let res = try {
+            std.sys.run_bytes(cmd, 2_097_152)?
+        } catch {
+            std.sys.IoError { .. } => {
+                return BgResult {
+                    id: result.id, kind: result.kind, label: result.label, context: result.context,
+                    failed_to_spawn: true, cleanup: result.cleanup,
+                }
+            }
+        }
+        finish_result_from_output(result, res.status, std.text.from_utf8_lossy(res.stdout), std.text.from_utf8_lossy(res.stderr), res.elapsed_ms)
+    }
+}
+
+pub fn finish_result_from_output(base: BgResult, status: std.sys.Exit, stdout: str, stderr: str, elapsed_ms: u64) -> BgResult {
+    let code: i32 = match status { .Code { code: c } => c.to_i32(), _ => -1 }
+    BgResult {
+        id: base.id,
+        kind: base.kind,
+        exit_code: code,
+        stdout: stdout.clone(),
+        stderr: stderr.clone(),
+        label: base.label.clone(),
+        context: base.context.clone(),
+        elapsed_ms: elapsed_ms,
+        failed_to_spawn: base.failed_to_spawn,
+        cleanup: base.cleanup.clone(),
+    }
+}
+
+pub fn push_rejected_message(err: str) -> bool {
+    contains_icase(err, "non-fast-forward") || contains_icase(err, "fetch first") || contains_icase(err, "rejected")
+}
+
+/// Applies a finished job result to App: logs the command, updates toasts/modals, refreshes.
+pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if result.cleanup.len() > 0 { cleanup_bg_files(result.cleanup) }
+    let combined = if !result.stderr.is_empty() { result.stderr.clone() } else { result.stdout.clone() }
+    if result.failed_to_spawn {
+        app.command_log.push(CommandLogEntry { command: result.label.clone(), exit_code: -1, elapsed_ms: 0, output: "failed to spawn command" })
+        app.set_toast(clip_text("Failed: ${result.label}", 80), true)
+        app.busy_label = ""
+        return
+    }
+    app.command_log.push(CommandLogEntry {
+        command: result.label.clone(),
+        exit_code: result.exit_code,
+        elapsed_ms: result.elapsed_ms,
+        output: clip_text(combined.trim().clone(), 400),
+    })
+    let ok = result.exit_code == 0
+    match result.kind {
+        BG_FETCH | BG_PULL | BG_MERGE | BG_REBASE | BG_CHERRY_PICK | BG_REVERT | BG_RESET | BG_OPERATION | BG_REBASE_PLAN => {
+            if ok {
+                let msg = if !result.context.is_empty() { result.context.clone() } else { "Done" }
+                app.set_toast(msg, false)
+            } else {
+                app.set_toast(clip_text(combined.trim().clone(), 80), true)
+            }
+            app.refresh()
+        }
+        BG_PUSH_SMART => {
+            if ok {
+                app.set_toast("Pushed", false)
+                app.refresh()
+            } else if push_rejected_message(result.stderr) {
+                app.confirm_target = clip_text(result.stderr.trim().clone(), 70)
+                app.modal = .ConfirmForcePush
+            } else {
+                app.set_toast(clip_text(combined.trim().clone(), 80), true)
+            }
+        }
+        BG_PUSH_FORCE => {
+            if ok { app.set_toast("Force-pushed with lease", false); app.refresh() }
+            else { app.set_toast(clip_text(combined.trim().clone(), 80), true) }
+        }
+        BG_PR_GITHUB => {
+            if ok { app.prs = parse_pr_list_json(std.bytes.of_str(result.stdout)) }
+        }
+        BG_PR_GITCAFE => {
+            if ok { app.prs = parse_gitcafe_pr_json(std.bytes.of_str(result.stdout), result.context.clone()) }
+        }
+        BG_CUSTOM_COMMAND => {
+            app.modal_title = result.label.clone()
+            let text = if !result.stdout.is_empty() && !result.stderr.is_empty() {
+                let joined = result.stdout.clone()
+                joined.push("\n")
+                joined.push(result.stderr.clone())
+                joined
+            } else if !result.stdout.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
+            app.modal_output = if text.is_empty() { "(no output)" } else { text }
+            app.modal_scroll = 0
+            app.modal = .CommandOutput
+            app.refresh()
+        }
+        BG_AI => {
+            if ok {
+                let field_body = result.context.eq("body")
+                let clean = sanitize_paste(result.stdout.trim(), field_body).trim().clone()
+                if !clean.is_empty() && app.modal is .Commit {
+                    if field_body {
+                        app.commit_body = clean
+                        app.commit_body_cursor = app.commit_body.len()
+                    } else {
+                        let lines = clean.lines()
+                        app.commit_summary = if lines.len() > 0 { lines[0].trim().clone() } else { clean }
+                        app.commit_cursor = app.commit_summary.len()
+                    }
+                    app.set_toast("AI drafted the ${result.context}", false)
+                } else if clean.is_empty() {
+                    app.set_toast("AI returned an empty response", true)
+                }
+            } else {
+                app.set_toast("AI command failed", true)
+            }
+        }
+        BG_AUTH_OUTPUT => {
+            app.modal_title = if result.context.is_empty() { result.label.clone() } else { result.context.clone() };
+            let text = if !result.stdout.is_empty() && !result.stderr.is_empty() {
+                let joined = result.stdout.clone()
+                joined.push("\n")
+                joined.push(result.stderr.clone())
+                joined
+            } else if !result.stdout.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
+            app.modal_output = if text.is_empty() { "(no output)" } else { text }
+            app.modal_scroll = 0
+            app.modal = .CommandOutput
+            if ok && result.context.starts_with("auth") {
+                app.pr_status_attempted = false
+                app.request_pr_status()
+            }
+        }
+        _ => {
+            if ok { app.set_toast(result.context, false) }
+            else { app.set_toast(clip_text(combined.trim().clone(), 80), true) }
+            app.refresh()
+        }
+    }
+    app.busy_label = ""
+    if !app.pending_jobs.is_empty() {
+        app.busy_label = "queued ${app.pending_jobs.len()} operation(s)"
+    }
+}
+
+
+/// Long-lived worker thread: receives jobs, runs them, posts results, and wakes the UI loop.
+pub fn bg_worker_loop(
+    job_chan: std.sync.Channel<BgJob>,
+    result_chan: std.sync.Channel<BgResult>,
+    waker: terminal.Waker,
+) needs { std.sys.Process, terminal.TermWakeSys } {
+    while true {
+        let job = job_chan.recv() catch { std.sync.ChannelClosed { .. } => break }
+        let result = run_bg_job_blocking(job)
+        let _ = result_chan.try_send(move result)
+        let _ = waker.wake()
+    }
+}
+
+
+/// Opt-in periodic fetch when `auto_fetch_ms > 0` (default 0 keeps zero idle work).
+pub fn App.maybe_auto_fetch(mut app: App, now_ns: u64) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let interval_ms = app.config.auto_fetch_ms
+    if interval_ms == 0 { return }
+    let clamped_ms = if interval_ms > 86_400_000 { 86_400_000 } else { interval_ms }
+    let interval_ns = clamped_ms * 1_000_000
+    if app.auto_fetch_at_ns == 0 {
+        app.auto_fetch_at_ns = now_ns.wrapping_add(interval_ns)
+        return
+    }
+    if now_ns < app.auto_fetch_at_ns { return }
+    app.auto_fetch_at_ns = now_ns.wrapping_add(interval_ns)
+    if app.pending_jobs.len() > 0 { return }
+    let args: Vec<str> = ["fetch"]
+    if app.config.fetch_prune.arg() is .Some(flag) { args.push(flag) }
+    let job = make_git_job(mut app, args, BG_FETCH, "Auto-fetched")
+    app.dispatch_job(move job)
+}

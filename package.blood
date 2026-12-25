@@ -1,4 +1,4 @@
-/// bliggity — Ziggity rewritten in Blood, powered by maria-rcks/bit and maria-rcks/bh.
+/// bliggity: Ziggity rewritten in Blood, powered by maria-rcks/bit and maria-rcks/bh.
 Package {
     name: "bliggity"
     src: "."
@@ -16,11 +16,10 @@ Package {
     ]
     ffi: Ffi {
         symbols: [
-            "execv", "umask", "unsetenv",
+            // macOS self_exe_path()
+            "_NSGetExecutablePath",
             // vendor/bit/lib/io.blood
-            "getcwd", "chdir", "fchdir", "isatty", "geteuid", "setenv", "stat", "lstat", "readlink", "_exit",
-            // vendor/bit/lib/lockfile.blood
-            "fork", "setsid", "close"
+            "getcwd", "chdir", "fchdir", "isatty", "geteuid", "setenv", "stat", "lstat", "readlink", "_exit"
         ]
     }
 }

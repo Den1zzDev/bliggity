@@ -74,15 +74,30 @@ priv fn linked(dir: str, dot: str) -> str needs { std.os.Libc } fails { Pass } {
     if to.starts_with("/") { to } else { "$dir/$to" }
 }
 
-/// The settings of the machine and the user, with those of the environment and `-c`, for a repository that
-/// is about to be made in `git_dir`.
-pub fn user_config(git_dir: str) -> Config needs { std.os.Libc, ReadSys, StatSys, std.sys.Env } fails { Pass } {
-    let config: Config = system_and_user(git_dir)?
-    Start.none().apply(mut config)?
-    config
-}
-
-priv fn system_and_user(git_dir: str) -> Config needs { std.os.Libc, ReadSys, StatSys, std.sys.Env } fails { Pass } {
+priv fn checked(root: str, git_dir: str, start: str, me: u32, options: Start) -> Repo needs { std.os.Libc, ReadSys, StatSys, std.sys.Env } fails { Pass } {
+    let home: Facts = look(git_dir)
+    if !(home.kind is .Dir) || home.uid != me { fail Pass {} }
+    let common: str = match read_small("$git_dir/commondir", 8192)? {
+        .Some(data) => {
+            let to: str = text(data)?.trim().clone()
+            if to.starts_with("/") { to } else { "$git_dir/$to" }
+        }
+        .None => git_dir.clone(),
+    }
+    // The dot asks for the right to enter as well, without which git takes this for no repository.
+    for needed in ["$common/objects/.", "$common/refs/."] {
+        if !(look(needed).kind is .Dir) { fail Pass {} }
+    }
+    // An old way to name the branch is a link to it. Read as a file, it looks like no branch at all.
+    let .Some(head) = read_ref_file("$git_dir/HEAD")? else { fail Pass {} }
+    if !is_head(head) { fail Pass {} }
+    // Objects can stand in for others, or live elsewhere.
+    let st: std.sys.CStat = std.sys.zero_stat()
+    for special in ["$common/refs/replace", "$common/info/grafts", "$common/objects/info/alternates"] {
+        // One we aren't let near makes git warn.
+        let code: i32 = std.os.lstat_bytes_code(special, mut st)
+        if code != std.os.ENOENT && code != std.os.ENOTDIR { fail Pass {} }
+    }
     let .Some(user) = std.os.env_bytes("HOME") else { fail Pass {} }
     let user_home: str = text(user)?
     let xdg: str = match std.os.env_bytes("XDG_CONFIG_HOME") {
@@ -99,29 +114,6 @@ priv fn system_and_user(git_dir: str) -> Config needs { std.os.Libc, ReadSys, St
         let _ = config.add_file(.Global, "$xdg/git/config")?
         let _ = config.add_file(.Global, "$user_home/.gitconfig")?
     }
-    config
-}
-
-priv fn checked(root: str, git_dir: str, start: str, me: u32, options: Start) -> Repo needs { std.os.Libc, ReadSys, StatSys, std.sys.Env } fails { Pass } {
-    let home: Facts = look(git_dir)
-    if !(home.kind is .Dir) || home.uid != me { fail Pass {} }
-    let common: str = match read_small("$git_dir/commondir", 8192)? {
-        .Some(data) => {
-            let to: str = text(data)?.trim().clone()
-            if to.starts_with("/") { to } else { "$git_dir/$to" }
-        }
-        .None => git_dir.clone(),
-    }
-    for needed in ["$common/objects", "$common/refs"] {
-        if !(look(needed).kind is .Dir) { fail Pass {} }
-    }
-    // An old way to name the branch is a link to it. Read as a file, it looks like no branch at all.
-    if !is_plain("$git_dir/HEAD") { fail Pass {} }
-    // Objects can stand in for others, or live elsewhere.
-    for special in ["$common/refs/replace", "$common/info/grafts", "$common/objects/info/alternates"] {
-        if named(special) { fail Pass {} }
-    }
-    let config: Config = system_and_user(git_dir)?
     config.add_file(.Local, "$common/config")?
     if config.flag("extensions", .None, "worktreeconfig", false)? { config.add_file(.Worktree, "$git_dir/config.worktree")? }
     options.apply(mut config)?
@@ -170,4 +162,16 @@ priv fn check_format(config: Config) fails { Pass } {
         } else { false }
         if !known { fail Pass {} }
     }
+}
+
+/// Whether git takes a folder with this `HEAD` for a repository.
+priv fn is_head(d: [u8]) -> bool {
+    if starts(d, b"ref:") {
+        let at: u64 = 4
+        while at < d.len && is_space(d[at]) { at += 1 }
+        return starts(d[at..], b"refs/")
+    }
+    if d.len < 40 { return false }
+    for b in d[0..40] { if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return false } }
+    true
 }

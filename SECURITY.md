@@ -1,10 +1,10 @@
 # Security policy
 
-Both Blood `0.0.20` and `bliggity 0.1.0` are pre-1.0 software. Do not rely on `bliggity` in security-sensitive production workflows without independent review. Fixes land on `main` only.
+Both Blood `0.0.20` and `bliggity 0.2.0` are pre-1.0 software. Do not rely on `bliggity` in security-sensitive production workflows without independent review. Fixes land on `main` only.
 
 ## Reporting a vulnerability
 
-Report memory safety issues, command-injection risks, config-trust bugs, or terminal escape-injection bugs privately:
+Report memory safety issues, command-injection risks, config-trust bugs, credential leaks, or terminal escape-injection bugs privately:
 
 1. Do not open a public issue or pull request.
 2. Submit the report through GitHub Security Advisories or email `deniz@den1zz.dev`.
@@ -15,28 +15,46 @@ Report memory safety issues, command-injection risks, config-trust bugs, or term
 
 ### Config trust boundary
 
-Like upstream `ziggity`, `bliggity` refuses to load `.ziggity.ini` from a repository working tree because cloned branches can supply untrusted files. Only `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, `<git_dir>/ziggity.ini`, and `<git_dir>/bliggity.ini` are loaded.
+Like upstream `ziggity`, `bliggity` refuses to load `.ziggity.ini` from a repository working tree because cloned branches can supply untrusted files. Only `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, `<git_dir>/ziggity.ini`, and `<git_dir>/bliggity.ini` are loaded. Treat these files as trusted user configuration because `command.<key>`, `editor_command`, `editor_preset`, and `ai.command` execute shell commands.
 
 ### Subprocess execution
 
-Fallback commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, `git apply`, `git log --graph`, and `git diff A...B`) and pull request status checks (`BLIGGITY_BH` or `gh`) pass explicit `args: Vec<str>` arrays to `std.sys.Command` without invoking a shell. File arguments passed to `git add`, `git restore`, and `git checkout` are preceded by `--` to prevent option injection.
+Internal Git mutations, network operations, PR and status queries (`gh`, `cafe`), the full-screen graph (`git log --graph`), and marked branch diffs (`git diff A...B --`) pass explicit `args: Vec<str>` arrays to `std.sys.Command` without a shell. Refs, remotes, tags, and remote URLs starting with `-` or containing CR, LF, or NUL are rejected by `is_safe_ref_arg`, and `--` separates flags from operands where supported. Ordinary UTF-8 file arguments follow `--`. Non-UTF-8 paths use a `0600` `--pathspec-from-file --pathspec-file-nul` temp file created with `O_CREAT|O_EXCL` inside `git_dir` and deleted after use. Untracked raw-path deletion uses `std.os.unlink_bytes`.
+
+Interactive rebase todo files and reword messages use `write_private_temp` (`O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC`, mode `0600`, nonce-scoped filename) inside `git_dir`. The hidden `--rebase-editor` mode validates the numeric nonce and hexadecimal commit hash and opens the message file with `O_NOFOLLOW` and `S_ISREG`.
+
+Repository file previews and the conflict resolver enforce `is_safe_repo_rel_path` (rejecting leading `/`, `..`, `.`, `\`, `:`, NUL, and `.git`), traverse parent directories with `O_DIRECTORY|O_NOFOLLOW`, verify regular files (`S_ISREG`), and fail closed on `lstat`/`openat` errors. Symlinks in diff previews display their `readlink` target instead of reading the target file.
+
+User-configured `command.<key>`, `editor_command`, and `ai.command` run in the repository root through `std.sys.shell_command` (`sh -c`). The repository `prepare-commit-msg` hook runs through `git hook run --ignore-missing`. Interactive terminal editors and CLI login commands close `terminal.Host` (restoring cooked termios and leaving alt screen) and run with `own_group: false` so they inherit the controlling terminal cleanly before `bliggity` reopens `terminal.Host` (and on quit, `terminal.Host` closes before joining the worker thread). Git's `GIT_SEQUENCE_EDITOR` and `GIT_EDITOR` for interactive rebase invoke `bliggity`'s own executable path (resolved via `/proc/self/exe` on Linux or `_NSGetExecutablePath` with cwd fallback for relative paths on macOS, shell-quoted) with hidden `--sequence-editor` and `--rebase-editor` modes.
+
+### Credentials and authentication
+
+`bliggity` never writes tokens to `.git/config`, INI configuration, or repository files. GitHub and git.cafe login delegate to `gh` and `cafe`. The token fallback pipes the secret to `gh auth login --with-token` or `git credential approve` on stdin, never argv. The token dialog displays bullets and clears its buffer on submit, cancel, or escape. Token values never enter command logs, toasts, or error output.
+
+Host detection and PR URL validation both enforce `is_valid_host`, which allows only `github.com`, `*.ghe.com`, `git.cafe`, and `*.git.cafe` (non-empty wildcard prefix, blocking control bytes and `bit`-unescaped newlines). Owner/repo slugs pass `is_valid_slug` before `cafe api` URL interpolation, and `git credential approve` refuses CR, LF, and NUL in hosts and tokens. PR URLs passed to the browser opener (`xdg-open --` on Linux, `open` on macOS, `termux-open-url` on Termux) must use `https://` with an allowlisted forge host, port `1..=65535` when specified, no userinfo, and no control bytes. Compare fallback URLs percent-encode the branch name. Keep `PATH` trusted because `git`, `gh`, and `cafe` resolve from `PATH`.
 
 ### Terminal output sanitization
 
-Repository strings (file paths, branch names, commit subjects, stash messages, pull request titles, command output, diff lines, repository name, root path, and modal titles and messages) render through `tui`'s `text_untrusted` and `single_line()`, which uses `terminal.push_sanitized` to strip terminal escape hazards.
+Repository strings (file paths, branch names, commit subjects, stash messages, pull request titles, command output, diff lines, repository name, root path, file filter queries, and modal titles and messages) render through `tui`'s `text_untrusted` and `single_line()`, which strip terminal escape hazards via `terminal.push_sanitized`. `is_text_scalar` and `sanitize_paste` drop C0 controls, DEL (`0x7F`), C1 controls (`0x80..=0x9F`), surrogates, and BiDi override/isolate controls (`0x202A..=0x202E`, `0x2066..=0x2069`).
 
 ### Preview size limits
 
-In-process diff previews skip known binary extensions, check disk and untracked file sizes with `stat` before reading, and cap inline text previews at `512 KiB` (`MAX_PREVIEW_BLOB_BYTES`).
+In-process diff previews skip known binary extensions, check disk and untracked file metadata with `lstat` (failing closed and requiring `S_ISREG`) before reading with `O_NOFOLLOW`, and cap inline text previews at `512 KiB` (`MAX_PREVIEW_BLOB_BYTES`).
 
 ### Vendored code and Blood toolchain
 
-- `vendor/bit/lib/` uses explicit `extern service` libc bindings declared in `package.blood` (`ffi.symbols`).
-- Upstream Blood `0.0.20` marks its cryptography and TLS packages as unaudited and pre-alpha. `bliggity` does not run cryptography or TLS code itself. Network operations delegate to system `git` or `bh`/`gh`.
+- `package.blood` declares only the needed libc symbols for `vendor/bit/lib/io.blood` plus target-gated `@target(os: "macos")` `_NSGetExecutablePath`. Unused `execv`, `umask`, and `unsetenv` entries were removed in `0.2.0`.
+- Blood `0.0.20` marks its cryptography and TLS packages as unaudited and pre-alpha. `bliggity` executes no Blood cryptography or TLS code. Network operations delegate to system `git`, `gh`, or `cafe`.
+- Background jobs run on one worker thread for the lifetime of the TUI using `std.sync.Channel` and wake the UI through `WakeChannel`. Results apply on the UI thread.
 
 ## Known security gaps
 
-- `apply_patch_bytes` writes an exclusive `O_CREAT|O_EXCL` `0600` temp file inside `git_dir` (`.bliggity_patch_<nonce>.tmp`) and deletes it via `defer`. A hard crash (`SIGKILL`) mid-apply can leave that file behind until you remove it manually.
-- `load_commit_diff_in_process` checks blob size after decompressing a blob from `lib.Store`, which is bounded by `bit`'s `MOST = 256 MiB` limit. Streaming or header-only size checks would lower worst-case peak RAM on huge non-binary blobs.
-- `config.blood` parses `editor_command`, `ai.command`, and `command.<key>` values for future parity. `bliggity 0.1.0` does not execute them.
-- `load_pr_statuses` runs `BLIGGITY_BH` or `gh` from `PATH` when called. It is not called automatically in `0.1.0`. Make sure `PATH` and `BLIGGITY_BH` point to trusted binaries.
+- `apply_patch_bytes` and raw-path helpers write exclusive `O_CREAT|O_EXCL` `0600` temp files inside `git_dir` and delete them after use. A hard crash (`SIGKILL`) mid-operation can leave a temp file behind until you remove it.
+- `load_commit_diff_in_process` checks blob size after decompressing a blob from `lib.Store`, bounded by `bit`'s `MOST = 256 MiB` limit.
+- Quitting while a background job (such as a slow fetch) is active waits for the worker to finish the command rather than leaving a child process running.
+- `git.cafe` PR badges require the `cafe` CLI; the token fallback stores a Git credential and does not configure `cafe`. Token fallback for git.cafe requires a configured Git credential helper.
+- `bit`'s `compare_disk` refuses non-UTF-8 index paths, so a repository containing such a tracked file reports partial status (`partial worktree diff: unsupported repository feature`). Staging and restore operations on those paths still work when selected.
+- `build.sh` on Linux produces a non-PIE static musl binary (`-fno-pic -static`, `-Wl,-z,noexecstack -Wl,-z,norelro`). It has no dynamic GOT, though the main executable image does not receive PIE ASLR.
+- macOS code paths (`_NSGetExecutablePath`, `open`, `blood build`, BSD-safe shell scripts) are untested because the maintainer does not own a Mac and has no way to test them. `vendor/bit/lib/repo.blood` also bails out if `/var/db/xcode_select_link` points to full `Xcode.app` rather than Command Line Tools.
+- `auth_login_job` runs `gh auth login --with-token --hostname <host> && gh auth setup-git --hostname <host>` via `sh -c` with the strict allowlisted hostname single-quoted; this is an exception to the no-shell rule for internal CLI calls.
+- GitHub Actions workflows and `packaging/arch/PKGBUILD` (`sha256sums=('SKIP')`) rely on upstream tags (`@v4`, container `:latest`). Release publishing scopes `contents: write` to `publish-release` and passes inputs/outputs through `env:` with regex validation.

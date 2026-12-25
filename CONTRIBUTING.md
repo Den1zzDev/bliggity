@@ -1,6 +1,6 @@
 # Contributing to bliggity
 
-You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform tests, or documentation. Both Blood `0.0.20` and `bliggity 0.1.0` are pre-1.0 software, so expect breaking changes.
+You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform testing (especially macOS, which the maintainer cannot test), or documentation. Both Blood `0.0.20` and `bliggity 0.2.0` are pre-1.0 software, so expect breaking changes.
 
 Participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md). Report security bugs privately using [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
@@ -19,10 +19,12 @@ State the origin in every pull request:
 Install these tools before running checks:
 
 - Blood `0.0.20` with its precompiled `std-store` (selected automatically by `toolchain: "0.0.20"` in `package.blood`)
-- Clang `16` or later and `lld`
-- `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled musl target) for static builds
+- Clang `16` or later and `lld` (on macOS, Xcode Command Line Tools are used by `blood build`)
+- On Linux: `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled musl target) for static builds
 - `git` (used by tests and fallback commands)
-- Python 3 (for running benchmarks)
+- Python 3 (for packaging and running benchmarks)
+
+macOS arm64 builds are supported in theory through `build.sh` (`blood build`) and target-gated code paths (`_NSGetExecutablePath`, `open --`, `std.os` target flags), but the maintainer does not own a Mac and has no way to build or test them. If you own a Mac, test results and fixes are welcome.
 
 If you modify vendored files under `vendor/bit/` or `vendor/bh/`, update [ORIGINS.md](ORIGINS.md) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
@@ -33,23 +35,23 @@ Run `./scripts/verify.sh` before submitting changes. It runs 7 steps:
 1. Checks required project files and vendored license and notice files.
 2. Runs `blood check`.
 3. Runs `blood lint src/`.
-4. Runs `blood test`.
-5. Runs `./build.sh` to build the static musl binary at `dist/bliggity`.
-6. Checks `ldd dist/bliggity` to verify there are no dynamic libraries.
-7. Runs CLI smoke checks (`--version`, `--help`, unknown option exit `2`, and non-repository exit `1`).
+4. Runs `blood test` (25 tests).
+5. Runs `./build.sh` to build `dist/bliggity` (static musl on Linux; dynamic `blood build` on macOS).
+6. Checks binary linkage (`ldd dist/bliggity` expects no dynamic libraries on Linux; `otool -L dist/bliggity` prints linkage on macOS).
+7. Runs CLI smoke checks (`--version`, `--help`, unknown option exit `2`, non-repository exit `1`, and hidden `--sequence-editor` / `--rebase-editor` helper validation).
 
 ## Repository rules
 
 1. Keep primary Git reads in-process. Status, diff previews, refs, history, remotes, and stash listing must read through `vendor/bit/lib/` instead of spawning `git`.
-2. Keep GPL-2.0-only licensing intact. Any code linked with `vendor/bit/` stays under GPL-2.0-only. Keep `vendor/bit/LICENSE`, `vendor/bit/THIRD-PARTY.md`, `vendor/bit/licenses/`, `vendor/bh/LICENSE`, and `vendor/ziggity/LICENSE` intact.
-3. Never auto-load working-tree config. Only read `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, or `<git_dir>/{ziggity,bliggity}.ini`.
-4. Do not invoke a shell for `git` calls. Always pass argument arrays to `std.sys.Command`.
-5. Keep build outputs out of git. Never commit `.blood/`, `dist/`, `*.o`, `*.ll`, or temporary files.
+2. Keep GPL-2.0-only licensing intact. Code linked with `vendor/bit/` stays under GPL-2.0-only. Keep `vendor/bit/LICENSE`, `vendor/bit/THIRD-PARTY.md`, `vendor/bit/licenses/`, `vendor/bh/LICENSE`, and `vendor/ziggity/LICENSE` intact.
+3. Load config only from `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, or `<git_dir>/{ziggity,bliggity}.ini`. Never auto-load working-tree config.
+4. Pass argument arrays to `std.sys.Command` without invoking a shell for internal `git` and forge CLI calls.
+5. Keep build outputs out of git (`.blood/`, `dist/`, `*.o`, `*.ll`, and temp files).
 
 ## Pull request workflow
 
 1. Keep each pull request scoped to one change, fix, or refactor.
-2. Add or update unit or headless TUI tests in `src/bliggity_tests.blood`.
+2. Add or update unit, integration, or headless TUI tests in `src/bliggity_tests.blood`.
 3. Write conventional commit titles such as `feat(tui): ...`, `fix(git): ...`, `docs: ...`, or `chore: ...`.
 4. Fill out `.github/pull_request_template.md`, including code origin disclosure and the exact checks you ran.
 

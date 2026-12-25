@@ -1,7 +1,7 @@
 /// bliggity, a terminal UI for Git written in Blood using maria-rcks/bit and maria-rcks/bh.
 namespace bliggity
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 const HELP_TEXT: str = """
 bliggity, a terminal UI for Git in Blood
@@ -12,7 +12,7 @@ Usage:
   bliggity --version    Show the version and exit
 
 Powered in-process by maria-rcks/bit (Git engine in Blood)
-and maria-rcks/bh (GitHub PR JSON parser in Blood).
+and maria-rcks/bh (GitHub and git.cafe PR JSON parser in Blood).
 Press ? inside the app for keybindings.
 """
 
@@ -21,6 +21,45 @@ pub fn main() -> u8 {
     let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
     if argv.len() > 0 {
         let a = argv[0]
+        if a == "--sequence-editor" && argv.len() >= 3 {
+            return provide { std.sys.SystemFs } {
+                let txt = try { std.sys.Fs.read_text(argv[1])? } catch { std.sys.IoError { .. } => return 1, std.Malformed { .. } => return 1 }
+                let rc: u8 = try { std.sys.write_text(argv[2], txt)?; 0u8 } catch { std.sys.IoError { .. } => 1u8 }
+                rc
+            }
+        }
+        if a == "--rebase-editor" && argv.len() >= 4 {
+            return provide { std.sys.SystemFs, std.os.Libc } {
+                let git_dir = argv[1]
+                let nonce = argv[2]
+                let msg_file = argv[3]
+                if !is_digits_only(nonce) { return 0 }
+                let done_path = "$git_dir/rebase-merge/done"
+                let txt = try { std.sys.Fs.read_text(done_path)? } catch { std.sys.IoError { .. } => return 0, std.Malformed { .. } => return 0 }
+                let lines = txt.lines()
+                if lines.len() == 0 { return 0 }
+                let last = lines[lines.len() - 1].trim()
+                let parts = last.split(" ")
+                if parts.len() < 2 { return 0 }
+                let verb = parts[0]
+                let hash = parts[1]
+                if verb.eq("reword") && is_hex_oid(hash) {
+                    let msg_path = "$git_dir/.bliggity_reword_${nonce}_${hash}.tmp"
+                    if read_regular_file_nofollow(msg_path, 1_048_576) is .Some(raw) {
+                        let rep_ok = try {
+                            let replacement = std.text.from_utf8_slice(raw.view_of())?
+                            let _ = try { std.sys.write_text(msg_file, replacement)?; true } catch { std.sys.IoError { .. } => false }
+                            true
+                        } catch {
+                            std.Malformed { .. } => false,
+                        }
+                        let _ = rep_ok
+                        let _ = try { std.sys.Fs.remove(msg_path)?; true } catch { std.sys.IoError { .. } => false }
+                    }
+                }
+                0
+            }
+        }
         if a == "-h" || a == "--help" {
             return provide { std.sys.SystemStdio } {
                 try { std.sys.Stdio.write_out(HELP_TEXT)?; 0 } catch { std.sys.IoError { .. } => 1 }
@@ -49,8 +88,10 @@ pub fn main() -> u8 {
         std.tasks.PoolTasks,
         lib.ReadSys,
         lib.StatSys,
+        DarwinExeSys,
         terminal.HostSys,
         terminal.TermWakeCtlSys,
+        terminal.TermWakeSys,
         std.os.ExitCleanup,
     } {
         let app = App.open() catch {

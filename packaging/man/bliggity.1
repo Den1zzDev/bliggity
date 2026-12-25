@@ -1,4 +1,4 @@
-.TH BLIGGITY 1 "2026-12-23" "bliggity 0.1.0" "User Commands"
+.TH BLIGGITY 1 "2026-12-25" "bliggity 0.2.0" "User Commands"
 .SH NAME
 bliggity \- terminal UI for Git written in Blood
 .SH SYNOPSIS
@@ -15,14 +15,20 @@ is a terminal UI for Git written in Blood using
 .I maria\-rcks/bit
 for in\-process repository reads and
 .I maria\-rcks/bh
-for GitHub pull request JSON parsing.
-It performs repository discovery, status, branch, tag, commit, stash, and diff
-reads in\-process without spawning
+for GitHub and git.cafe pull request JSON parsing.
+It performs repository discovery, status, branch, tag, commit, stash, reflog,
+and diff reads in\-process without spawning
 .BR git (1)
 subprocesses on load or while idle.
 Mutating commands, network operations, the full\-screen commit graph viewer
 (\fBctrl+l\fR), and marked branch comparisons (\fBW\fR) call
-.BR git (1).
+.BR git (1)
+on a background worker so the interface stays responsive. GitHub and git.cafe
+login delegate to
+.BR gh (1)
+and
+.BR cafe (1)
+or the Git credential helper.
 .PP
 Run
 .B bliggity
@@ -56,8 +62,8 @@ Stage or unstage a file, checkout a branch, or apply a stash.
 .BR enter
 Open line and hunk staging view (Files) or preview a diff (Branches, Commits).
 .TP
-.BR a ", " c ", " A ", " d
-Stage all, commit, amend, or discard (with confirmation).
+.BR a ", " c ", " A ", " w ", " d
+Stage all, commit, amend, commit with \fB\-\-no\-verify\fR, or discard (with confirmation).
 .TP
 .BR z ", " | ", " ctrl+w
 Maximize Diff, toggle side\-by\-side view, or toggle soft wrap.
@@ -68,8 +74,14 @@ Fetch, pull, or push (offers \fB\-\-force\-with\-lease\fR on rejection).
 .BR / ", " `
 Filter files or toggle flat and tree display.
 .TP
-.BR ctrl+l ", " ctrl+r ", " ctrl+z
-Open commit graph viewer, switch recent repositories, or undo last HEAD move.
+.BR ctrl+l ", " ctrl+r ", " ctrl+z ", " ctrl+y
+Open commit graph viewer, switch recent repositories, open the reflog undo picker, or redo.
+.TP
+.BR i ", " m
+Open the interactive rebase plan editor, or the operation/conflict menu.
+.TP
+.BR e ", " L ", " o
+Open the selected file in the configured editor, open the GitHub/git.cafe login menu, or open the branch PR in the browser.
 .TP
 .BR y ", " @ ", " ? ", " R ", " q
 Yank via OSC 52, open command log, open help, refresh, or quit.
@@ -83,6 +95,10 @@ and
 Working\-tree
 .I .ziggity.ini
 files are never loaded automatically.
+.SH PLATFORMS
+Linux x86_64 is the tested platform. macOS arm64 builds are supported in theory
+from source via \fIbuild.sh\fR, but are untested because the maintainer does not
+own a Mac.
 .SH EXIT STATUS
 .TP
 .B 0

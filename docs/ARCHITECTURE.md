@@ -1,36 +1,47 @@
 # Architecture
 
-`bliggity` is a single-binary Blood `0.0.20` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`.
+`bliggity` is a single-binary Blood `0.0.20` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood with zero new runtime dependencies added in `0.2.0`.
 
 ## Layer split
 
 ```text
-+----------------------------------------------------------+
-|  src/main.blood         fast --help/--version + services |
-+----------------------------------------------------------+
-|  src/tui_host.blood     custom pkg/tui loop, OSC 52, tick|
-|  src/tui_view.blood     declarative 5-panel + modal view |
-+----------------------------------------------------------+
-|  src/app.blood          App state, keys, modals, actions |
-+----------------------------------------------------------+
-|  src/diff.blood         unified diff + raw patch builder |
-|  src/worddiff.blood     bounded LCS word highlights      |
-|  src/sidebyside.blood   aligned old/new diff rows        |
-|  src/filetree.blood     flattened directory tree builder |
-|  src/graphlanes.blood   inline DAG lane calculator       |
-|  src/donut.blood        Status panel ASCII torus         |
-|  src/config.blood       INI loader (trusted paths only)  |
-|  src/textmatch.blood    icase, fuzzy, base64, sanitize   |
-+--------------------------+-------------------------------+
-|  src/git_engine.blood    |  src/prstatus.blood           |
-|  reads:  vendor/bit/lib  |  parser: vendor/bh/json.blood |
-|  writes: std.sys.Command |  exec:   BLIGGITY_BH / gh     |
-+--------------------------+-------------------------------+
++-----------------------------------------------------------+
+|  src/main.blood          help/version + editor helpers    |
++-----------------------------------------------------------+
+|  src/tui_host.blood      custom pkg/tui host loop, worker |
+|  src/tui_view.blood      declarative 5-panel + modal view |
++-----------------------------------------------------------+
+|  src/app.blood           App state, keys, modals, actions |
+|  src/input.blood         UTF-8 text editing + paste       |
+|  src/keymap.blood        key-spec + action remaps         |
+|  src/layout.blood        shared terminal layout for mouse |
+|  src/mouse.blood         click-focus, row select, copy    |
+|  src/conflict.blood      conflict marker parser/resolver  |
+|  src/editor.blood        editor preset/template resolver  |
+|  src/ai.blood            optional AI draft filter         |
++-----------------------------------------------------------+
+|  src/background.blood    BgJob/BgResult, worker loop      |
++-----------------------------------------------------------+
+|  src/auth.blood          forge detection, login, PR jobs  |
+|  src/prstatus.blood      gh/cafe PR JSON parsing via bh   |
++-----------------------------------------------------------+
+|  src/diff.blood          unified diff + raw patch builder |
+|  src/worddiff.blood      bounded LCS word highlights      |
+|  src/sidebyside.blood    aligned old/new diff rows        |
+|  src/filetree.blood      flattened directory tree builder |
+|  src/graphlanes.blood    inline DAG lane calculator       |
+|  src/donut.blood         Status panel ASCII torus         |
+|  src/config.blood        INI loader (trusted paths only)  |
+|  src/textmatch.blood     icase, fuzzy, base64, sanitize   |
++--------------------------+--------------------------------+
+|  src/git_engine.blood    |  reads:  vendor/bit/lib        |
+|  writes: std.sys.Command |  JSON:   vendor/bh/json.blood  |
++--------------------------+--------------------------------+
 ```
 
 ## Why reads spawn no subprocesses
 
-Upstream `ziggity` shells out to `git` for reads and writes. On this machine it spawns 20 processes on initial load and 38 over 10 seconds idle. `bliggity` vendors `vendor/bit/lib/` (40 files from `maria-rcks/bit`) directly in-process:
+Upstream `ziggity` shells out to `git` for reads and writes. On the benchmark machine it spawned 20 processes on initial load and 38 over 10 seconds idle. `bliggity` vendors `vendor/bit/lib/` (26 `namespace lib` files from `maria-rcks/bit`) directly in-process:
 
 - Repository discovery (`lib.open_repo`) and config parsing (`repo.config`).
 - Pack and loose object store (`lib.open_store`, `lib.read_object`, `lib.tree_of`, and annotated tag peeling via `peel_to_commit`).
@@ -39,29 +50,48 @@ Upstream `ziggity` shells out to `git` for reads and writes. On this machine it 
 - Date-ordered commit walk (`walk_commits`), unpushed commit marking (`collect_unpushed`), and ahead and behind counts (`lib.ahead_behind`).
 - Stash list from `<common>/logs/refs/stash`.
 - Line-level diffs via `lib.diff_lines`, a Blood port of git's `xdiff` (LGPL-2.1-or-later).
+- HEAD reflog parsing for the undo picker and commit message loading for amend and reword.
 
-Subprocess `git` (via `std.sys.Command` with no shell) handles mutating commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, and `git apply`), the full-screen `ctrl+l` `git log --graph` viewer, and `W`-marked `git diff A...B` comparisons.
+Subprocess `git` (via `std.sys.Command` with explicit args and no shell) handles mutating commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, and `git apply`), `git hook run prepare-commit-msg`, the full-screen `ctrl+l` `git log --graph` viewer, and `W`-marked `git diff A...B` comparisons. Non-UTF-8 paths use a `0600` `--pathspec-from-file --pathspec-file-nul` temp file inside `git_dir`; raw untracked deletion uses `std.os.unlink_bytes`.
 
-## Why the custom `pkg/tui` host loop exists
+## Custom `pkg/tui` host loop
 
-`tui.run` accepts callback closures whose types cannot carry Blood `needs { ... }` effect annotations. `src/tui_host.blood` drives `tui.Runtime<AppMsg>` directly (`rt.poll_host`, `rt.step_bytes`, `rt.render`, and `rt.flush`) in about 80 lines so event handlers can call `needs` effects (`lib.ReadSys`, `lib.StatSys`, `std.sys.Fs`, `std.sys.Process`, `std.sys.Clock`, and `std.tasks.Tasks`), emit OSC 52 clipboard sequences, and redraw immediately on `WAIT_RESIZE` or `WAIT_RESUMED`.
+`tui.run` accepts callbacks whose types cannot carry Blood `needs { ... }` effect annotations. `src/tui_host.blood` drives `tui.Runtime<AppMsg>` directly (`rt.poll_host`, `rt.step_bytes`, `rt.render`, `rt.flush`) so handlers can invoke `needs` effects (`lib.ReadSys`, `lib.StatSys`, `std.sys.Fs`, `std.sys.Process`, `std.sys.Clock`, `std.tasks.Tasks`), emit OSC 52 clipboard sequences, handle bracketed paste spans before `rt.rx` is compacted, suspend cleanly for terminal editors and login CLIs, and redraw immediately on `WAIT_RESIZE`, `WAIT_RESUMED`, or `WAIT_WAKE`.
 
-The host loop gates animation strictly:
+When launching an interactive terminal editor or CLI login command, `src/tui_host.blood` closes `terminal.Host` (restoring cooked termios and disabling alt screen, mouse, and Kitty keyboard modes), spawns the child with `own_group: false` so it stays in the foreground process group and receives terminal input without `SIGTTIN`, then reopens `terminal.Host` and resizes `tui.Runtime` on return.
 
-- When the Status panel donut is visible (no modal, no fullscreen diff, no side-by-side view, and no graph viewer), the loop sets a 66 ms deadline (about 15 FPS).
-- In every other state, `base_dl` is `0`, so the process blocks inside `poll` with no periodic wakeups.
+### Background worker
 
-## Static musl build pipeline (`build.sh`)
+`src/background.blood` defines `BgJob`, `BgResult`, and `bg_worker_loop`. `run_tui` creates two unbounded `std.sync.Channel`s (`BgJob` to worker, `BgResult` to UI), starts the worker with `fork`, and keeps both channels alive for the loop. UI-thread handlers queue jobs; the loop sends them with `try_send`; the worker runs `run_bg_job_blocking` and calls `WakeChannel.waker().wake()` after posting each result. The loop drains results each iteration and applies them on the UI thread (`finish_bg_job`). Idle wakeups stay at zero because `poll_host` blocks on input and the wake pipe. `auto_fetch_ms = 0` is the default, so no periodic fetch timer runs unless configured.
+
+### Host CLIs for auth
+
+`src/auth.blood` delegates credentials to `gh` (GitHub) and `cafe` (git.cafe), mirroring T3 Code's split between API credentials and Git transport credentials. Tokens never enter `.git/config` or command logs. The token fallback sends the secret over stdin to `gh auth login --with-token` or `git credential approve`. PR status is a lazy one-shot job started when Branches becomes visible. See [docs/AUTH.md](AUTH.md).
+
+## Platform portability and build pipeline (`build.sh`)
+
+On Linux `x86_64`:
 
 1. `blood build bliggity.main --emit ir` emits LLVM IR shards.
-2. `build.sh` strips `@llvm.global_ctors` (as in `maria-rcks/bit/build.sh`) to skip crash-reporter setup on `--version` and startup.
-3. Both backends compile shards in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full`.
+2. `build.sh` strips `@llvm.global_ctors` (matching `maria-rcks/bit/build.sh`) to skip crash-reporter setup on `--version` and startup.
+3. Both link paths compile shards in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full`.
    - When `/usr/lib/x86_64-linux-musl` exists, `build.sh` links directly with `clang -Os -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,norelro -Wl,-z,noseparate-code`.
    - When system musl is absent and `zig` is installed, `build.sh` runs cross-module LTO with `clang -Os -flto=full -fuse-ld=lld -r -nostdlib` into one ELF object, then links it statically with `zig cc -target x86_64-linux-musl -static -Os -s -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,norelro`.
-4. On Linux `x86_64` via the `zig` path, the result is `1,982,704 B` (`1.9 MiB`) with 0 dynamic libraries.
+4. The `0.2.0` Linux `x86_64` static musl binary is `2,391,024 B` (`2.28 MiB`) with 0 dynamic libraries.
+
+On macOS (`Darwin`):
+
+- `build.sh` delegates directly to `blood build bliggity.main -o "$out"`, producing a dynamic binary linked against macOS system libraries.
+- Executable path resolution uses target-gated `DarwinExeSys` (`@target(os: "macos")` calling `_NSGetExecutablePath`) in `src/app.blood` instead of `/proc/self/exe`, prepending `lib.cwd()` if the returned path is relative. Cross-target IR emission (`blood build bliggity.main --emit ir --target aarch64-apple-darwin`) confirms it lowers to `declare i32 @_NSGetExecutablePath(ptr, ptr)` with a stack `i32` length pointer and leaves Linux IR untouched.
+- Browser launching in `src/auth.blood` uses `open <url>` when `std.os.target() is .MacOs` (safe because `is_valid_pr_url` requires `https://`).
+- File-descriptor flags (`O_NOFOLLOW`, `O_DIRECTORY`) use Blood's target-aware `std.os.o_nofollow()`, `std.os.o_directory()`, and `lib.no_follow()`. Note that `vendor/bit/lib/repo.blood` expects Command Line Tools and bails out (`fail Pass {}`) when `/var/db/xcode_select_link` points to full `Xcode.app`.
+- `scripts/install.sh` avoids GNU `install -D` and falls back to `shasum -a 256`; `scripts/verify.sh` inspects linkage with `otool -L` and file size with `stat -f%z`.
+- These macOS paths are theoretically sound but **untested**: the maintainer does not own a Mac and has no way to test macOS builds.
 
 ## Known architectural limits
 
-- `MAX_PREVIEW_BLOB_BYTES` (`512 KiB`) and binary extension filtering keep previews small. Disk and untracked files are checked with `stat` before reading. Packed and loose Git blobs are size-checked after `lib.read_object` decompresses them (bounded by `bit`'s `MOST = 256 MiB`).
-- `vendor/bit/lib/objects.blood` allocates internal pack-delta caches lazily (`SHELF = 16 MiB`) inside `lib.Store`. `bliggity` closes `lib.Store` when each snapshot or preview finishes.
-- `apply_patch_bytes` writes an exclusive `O_CREAT|O_EXCL` `0600` temp file inside `git_dir` (which works in linked worktrees and submodules) instead of streaming stdin to `git apply`.
+- `MAX_PREVIEW_BLOB_BYTES` (`512 KiB`) and binary extension filtering keep previews small. Disk and untracked files are checked with `lstat` before reading. Packed and loose Git blobs are size-checked after `lib.read_object` decompresses them (bounded by `bit`'s `MOST = 256 MiB`).
+- `vendor/bit/lib/objects.blood` allocates internal pack-delta caches lazily (`SHELF = 16 MiB`) inside `lib.Store`. `bliggity` closes `lib.Store` after each snapshot or preview.
+- `apply_patch_bytes` and raw-path helpers write exclusive `O_CREAT|O_EXCL` `0600` temp files inside `git_dir` (compatible with linked worktrees and submodules).
+- `bit`'s `compare_disk` refuses non-UTF-8 index paths, so repositories with such paths report a partial worktree diff while mutation operations still use the raw bytes in `FileStatus.raw_path`.
+- The background worker is a single thread; queued jobs run in FIFO order. Quitting waits for the active job's child process to finish.

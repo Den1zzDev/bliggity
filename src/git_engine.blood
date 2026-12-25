@@ -123,13 +123,16 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         for ei in 0..ix.entries.len() {
             let e = ix.entries[ei]
             let name_bytes = ix.name(ei)
+            if !is_safe_repo_rel_bytes(name_bytes) { continue }
             let p = std.text.from_utf8_lossy(name_bytes)
+            let raw_p = bytes_vec(name_bytes)
             tracked_paths.insert(p.clone())
             if e.stage != 0 && !seen_conflict.contains(p) {
                 seen_conflict.insert(p.clone())
                 conflict_count += 1
                 files.push(FileStatus {
                     path: p,
+                    raw_path: raw_p,
                     index_code: 'U',
                     worktree_code: 'U',
                     has_staged: false,
@@ -160,12 +163,14 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
             // Unborn HEAD: every stage-0 index entry is newly added.
             for ei in 0..ix.entries.len() {
                 if ix.entries[ei].stage != 0 { continue }
+                if !is_safe_repo_rel_bytes(ix.name(ei)) { continue }
                 let p = std.text.from_utf8_lossy(ix.name(ei))
                 if file_map.contains(p) { continue }
                 let idx = files.len()
                 file_map.insert(p.clone(), idx)
                 files.push(FileStatus {
                     path: p,
+                    raw_path: bytes_vec(ix.name(ei)),
                     index_code: 'A',
                     worktree_code: ' ',
                     has_staged: true,
@@ -180,6 +185,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         for i in 0..staged.list.len() {
             let ch = staged.list[i]
             let p = std.text.from_utf8_lossy(staged.name(i))
+            let raw_p = bytes_vec(staged.name(i))
             if seen_conflict.contains(p) { continue }
             let code: u8 = if ch.score > 0 { 'R' } else if ch.old.mode == 0 { 'A' } else if ch.new.mode == 0 { 'D' } else { 'M' }
             let prev: Option<str> = if ch.score > 0 { .Some(std.text.from_utf8_lossy(staged.old_name(i))) } else { .None }
@@ -187,6 +193,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
             file_map.insert(p.clone(), idx)
             files.push(FileStatus {
                 path: p,
+                raw_path: raw_p,
                 previous_path: prev,
                 index_code: code,
                 worktree_code: ' ',
@@ -217,11 +224,13 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         for i in 0..disk.list.len() {
             let ch = disk.list[i]
             let p = std.text.from_utf8_lossy(disk.name(i))
+            let raw_p = bytes_vec(disk.name(i))
             if seen_conflict.contains(p) { continue }
             let code: u8 = if ch.new.mode == 0 { 'D' } else { 'M' }
             if file_map.lookup(p) is .Some(fi) {
                 files[fi].worktree_code = code
                 files[fi].has_unstaged = true
+                if files[fi].raw_path.len() == 0 { files[fi].raw_path = raw_p }
                 if code == 'D' { files[fi].deleted = true }
                 unstaged_count += 1
             } else {
@@ -229,6 +238,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
                 file_map.insert(p.clone(), idx)
                 files.push(FileStatus {
                     path: p,
+                    raw_path: raw_p,
                     index_code: ' ',
                     worktree_code: code,
                     has_staged: false,
@@ -252,6 +262,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         untracked_count += 1
         files.push(FileStatus {
             path: up.clone(),
+            raw_path: std.bytes.of_str(up),
             index_code: '?',
             worktree_code: '?',
             has_staged: false,
@@ -381,31 +392,269 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
 /// Max blob size (bytes) read for in-process diff previews to keep RSS low.
 const MAX_PREVIEW_BLOB_BYTES: u64 = 524_288
 
-priv fn file_too_large(path: str) -> bool needs { lib.StatSys } {
+/// True when `s` is non-empty, does not start with `-`, and contains no CR/LF/NUL bytes.
+pub fn is_safe_ref_arg(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0 || b[0] == '-' { return false }
+    for c in b {
+        if c == '\n' || c == '\r' || c == 0 { return false }
+    }
+    true
+}
+
+/// True when `s` is 4..=64 ASCII hex digits.
+pub fn is_hex_oid(s: str) -> bool {
+    let b: [u8] = s
+    if b.len < 4 || b.len > 64 { return false }
+    for c in b {
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// True when `s` is 1..=24 ASCII decimal digits.
+pub fn is_digits_only(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0 || b.len > 24 { return false }
+    for c in b {
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+/// True when `path` is a safe repository-relative byte path (no leading `/`, `..`, `.`, `\`, `:`, NUL, or `.git`).
+pub fn is_safe_repo_rel_bytes(path: [u8]) -> bool {
+    if path.len == 0 || path[0] == '/' || path[path.len - 1] == '/' { return false }
+    let start: u64 = 0
+    for i in 0..=path.len {
+        if i < path.len && (path[i] == 0 || path[i] == '\\' || path[i] == ':') { return false }
+        if i == path.len || path[i] == '/' {
+            let seg = path[start..i]
+            if seg.len == 0 { return false }
+            if seg.len == 1 && seg[0] == '.' { return false }
+            if seg.len == 2 && seg[0] == '.' && seg[1] == '.' { return false }
+            if seg.len == 4 && std.bytes.eq_ignore_ascii_case(seg, 0, 4, ".git") { return false }
+            if seg.len >= 4 && std.bytes.eq_ignore_ascii_case(seg, 0, 4, "git~") { return false }
+            start = i + 1
+        }
+    }
+    true
+}
+
+/// String wrapper around `is_safe_repo_rel_bytes`.
+pub fn is_safe_repo_rel_path(path: str) -> bool {
+    is_safe_repo_rel_bytes(path)
+}
+
+/// Reads a regular file with `O_NOFOLLOW | O_CLOEXEC` and a strict byte limit.
+/// Returns `.None` for symlinks, directories, FIFOs, devices, missing files, or oversized files.
+pub fn read_regular_file_nofollow(path: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd_raw = std.os.Libc.open(path, flags, 0) catch { std.os.Errno { .. } => return .None }
+    defer std.os.close_quiet(std.os.from_raw(fd_raw))
+    read_fd_regular(fd_raw, max_bytes)
+}
+
+priv fn read_fd_regular(fd_raw: i32, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let fd = std.os.from_raw(fd_raw)
+    let st = fd.fstat() catch {
+        std.os.Errno { .. } => {
+            let _ = std.os.into_raw(move fd)
+            return .None
+        }
+    }
+    let _ = std.os.into_raw(move fd)
+    let mode = std.sys.stat_mode(st).to_u32()
+    if (mode & 0o170000u32) != 0o100000u32 { return .None }
+    let sz = std.sys.stat_size(st).to_u64()
+    if sz > max_bytes { return .None }
+    let out = std.bytes.Bytes.with_capacity(if sz > 0 { sz } else { 64 })
+    let buf = std.bytes.Bytes.zeroed(8192)
+    while true {
+        let n = std.os.Libc.read(fd_raw, mut buf.slice_mut(0, 8192)) catch { std.os.Errno { .. } => return .None }
+        if n == 0 { break }
+        if n < 0 { return .None }
+        let got = n.to_u64()
+        if out.len() + got > max_bytes { return .None }
+        out.push_bytes(buf.view_range(0, got))
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn open_parent_dir_nofollow(repo_root: str, rel_path: str) -> Option<(i32, str)> needs { std.os.Libc } {
+    if !is_safe_repo_rel_path(rel_path) { return .None }
+    let parts = rel_path.split("/")
+    if parts.len() == 0 { return .None }
+    let dir_flags = std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let cur_raw = std.os.Libc.open(repo_root, dir_flags, 0) catch { std.os.Errno { .. } => return .None }
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let cur_fd = std.os.from_raw(cur_raw)
+        let next = std.os.openat(cur_fd, parts[i], dir_flags, 0) catch {
+            std.os.Errno { .. } => {
+                std.os.close_quiet(move cur_fd)
+                return .None
+            }
+        }
+        std.os.close_quiet(move cur_fd)
+        cur_raw = std.os.into_raw(move next)
+        i += 1
+    }
+    .Some((cur_raw, parts[parts.len() - 1].clone()))
+}
+
+/// Overwrites an existing regular repository file safely without following symlinks on any path component.
+pub fn write_repo_file_nofollow(repo_root: str, rel_path: str, content: str) -> bool needs { std.os.Libc } {
+    let .Some((dir_raw, leaf)) = open_parent_dir_nofollow(repo_root, rel_path) else { return false }
+    let dir_fd = std.os.from_raw(dir_raw)
+    // Probe with O_RDONLY | O_NOFOLLOW | O_NONBLOCK first so O_TRUNC never hits a non-regular file.
+    let probe_flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let probe_fd = std.os.openat(dir_fd, leaf, probe_flags, 0) catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move dir_fd)
+            return false
+        }
+    }
+    let probe_st = probe_fd.fstat() catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move probe_fd)
+            std.os.close_quiet(move dir_fd)
+            return false
+        }
+    }
+    std.os.close_quiet(move probe_fd)
+    if (std.sys.stat_mode(probe_st).to_u32() & 0o170000u32) != 0o100000u32 {
+        std.os.close_quiet(move dir_fd)
+        return false
+    }
+    let write_flags = std.os.O_WRONLY | std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let wfd = std.os.openat(dir_fd, leaf, write_flags, 0) catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move dir_fd)
+            return false
+        }
+    }
+    std.os.close_quiet(move dir_fd)
+    let wst = wfd.fstat() catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move wfd)
+            return false
+        }
+    }
+    if (std.sys.stat_mode(wst).to_u32() & 0o170000u32) != 0o100000u32
+        || std.sys.stat_ino(wst) != std.sys.stat_ino(probe_st)
+        || std.sys.stat_dev(wst) != std.sys.stat_dev(probe_st)
+    {
+        std.os.close_quiet(move wfd)
+        return false
+    }
+    let trunc_ok = try {
+        std.os.ftruncate(mut wfd, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    let wraw = std.os.into_raw(move wfd)
+    defer std.os.close_quiet(std.os.from_raw(wraw))
+    if !trunc_ok { return false }
+    let data = std.bytes.of_str(content)
+    let off: u64 = 0
+    while off < data.len() {
+        let n = std.os.Libc.write(wraw, data.view_of()[off..data.len()]) catch { std.os.Errno { .. } => return false }
+        if n <= 0 { return false }
+        off += n.to_u64()
+    }
+    off == data.len()
+}
+
+/// Reads a regular file inside `repo_root` without following symlinks on any path component.
+pub fn read_repo_file_nofollow(repo_root: str, rel_path: str, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    let .Some((dir_raw, leaf)) = open_parent_dir_nofollow(repo_root, rel_path) else { return .None }
+    let dir_fd = std.os.from_raw(dir_raw)
+    let file_flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd = std.os.openat(dir_fd, leaf, file_flags, 0) catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move dir_fd)
+            return .None
+        }
+    }
+    std.os.close_quiet(move dir_fd)
+    let fraw = std.os.into_raw(move fd)
+    defer std.os.close_quiet(std.os.from_raw(fraw))
+    read_fd_regular(fraw, max_bytes)
+}
+
+/// Writes `data` to a new `O_CREAT | O_EXCL` `0600` temp file inside `git_dir`.
+pub fn write_private_temp(git_dir: str, prefix: str, suffix: str, data: [u8]) -> Option<str> needs { std.os.Libc } {
+    let tmp_path = "$git_dir/${prefix}${suffix}.tmp"
+    let fd_raw = std.os.Libc.open(tmp_path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 384) catch {
+        std.os.Errno { .. } => return .None,
+    }
+    let off: u64 = 0
+    let ok = true
+    while off < data.len {
+        let n = std.os.Libc.write(fd_raw, data[off..data.len]) catch { std.os.Errno { .. } => { ok = false; break } }
+        if n <= 0 { ok = false; break }
+        off += n.to_u64()
+    }
+    std.os.close_quiet(std.os.from_raw(fd_raw))
+    if !ok || off != data.len {
+        let _ = std.os.unlink_bytes_quiet(tmp_path)
+        return .None
+    }
+    .Some(tmp_path)
+}
+
+/// Reads disk file contents safely without following symlinks; returns symlink/special/size notes directly.
+priv fn read_disk_preview_safe(repo_root: str, rel_path: str) -> (Vec<u8>, bool, str) needs { std.os.Libc, lib.ReadSys, lib.StatSys } {
+    if !is_safe_repo_rel_path(rel_path) {
+        return ([], false, "Unsafe repository path refused")
+    }
+    let full_path = "$repo_root/$rel_path"
     let st = std.sys.zero_stat()
-    if lib.StatSys.stat(lib.c_path(path), mut st) != 0 { return false }
-    std.sys.stat_size(st).to_u64() > MAX_PREVIEW_BLOB_BYTES
+    if lib.StatSys.lstat(lib.c_path(full_path), mut st) != 0 {
+        return ([], false, "")
+    }
+    let mode = std.sys.stat_mode(st).to_u32() & 0o170000u32
+    if mode == 0o120000u32 {
+        let buf = std.bytes.Bytes.zeroed(4096)
+        let n = lib.ReadSys.readlink(lib.c_path(full_path), mut buf.slice_mut(0, 4096))
+        let tgt = if n > 0 { std.text.from_utf8_lossy(buf.view_range(0, n.to_u64())) } else { "(unreadable)" }
+        return ([], true, "Symbolic link -> $tgt")
+    }
+    if mode != 0o100000u32 {
+        return ([], true, "Special file skipped for inline preview")
+    }
+    if std.sys.stat_size(st).to_u64() > MAX_PREVIEW_BLOB_BYTES {
+        return ([], true, "File too large for inline preview (>512 KiB)")
+    }
+    match read_repo_file_nofollow(repo_root, rel_path, MAX_PREVIEW_BLOB_BYTES) {
+        .Some(bytes) => (bytes, true, ""),
+        .None => ([], true, "File could not be read safely"),
+    }
 }
 
 /// Computes a file diff 100% in-process using `maria-rcks/bit`'s object store + `lib.diff_lines`!
 pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, context_lines: u64 = 3) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs } {
+    if !is_safe_repo_rel_path(path) {
+        let out = ParsedDiff {}
+        out.lines.push(DiffLine { kind: .Note, text: "Unsafe repository path refused" })
+        return out
+    }
     if untracked {
         if looks_binary_path(path) {
             let out = ParsedDiff { is_new_file: true }
             out.lines.push(DiffLine { kind: .Note, text: "Binary file $path" })
             return out
         }
-        let repo_opt: Option<lib.Repo> = try { .Some(lib.open_repo()?) } catch { lib.Pass {} => .None }
-        let full_path = match repo_opt {
-            .Some(r) => "${r.root}/$path",
-            .None => path.clone(),
-        }
-        if file_too_large(full_path) {
+        let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff { is_new_file: true } }
+        let (content, _, note) = read_disk_preview_safe(repo.root, path)
+        if !note.is_empty() {
             let out = ParsedDiff { is_new_file: true }
-            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
+            out.lines.push(DiffLine { kind: .Note, text: note })
             return out
         }
-        let content = try { std.sys.Fs.read(full_path)? } catch { std.sys.IoError { .. } => [] }
         return diff_bytes_with_mode(path, [], content, context_lines, true, false)
     }
     let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff {} }
@@ -442,17 +691,16 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
         return diff_bytes_with_mode(path, head_bytes, index_bytes, context_lines, head_oid_found.is_none(), !found_ix)
     }
 
-    let disk_path = "${repo.root}/$path"
-    if file_too_large(disk_path) || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
+    if index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
         let out = ParsedDiff {}
         out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
         return out
     }
-    let disk_exists = exists_quiet(disk_path)
-    let disk_bytes = if disk_exists {
-        try { std.sys.Fs.read(disk_path)? } catch { std.sys.IoError { .. } => [] }
-    } else {
-        []
+    let (disk_bytes, disk_exists, note) = read_disk_preview_safe(repo.root, path)
+    if !note.is_empty() {
+        let out = ParsedDiff {}
+        out.lines.push(DiffLine { kind: .Note, text: note })
+        return out
     }
     diff_bytes_with_mode(path, index_bytes, disk_bytes, context_lines, false, !disk_exists)
 }
@@ -540,6 +788,28 @@ priv fn peel_to_commit(mut store: lib.Store, oid: lib.Oid) -> lib.Oid needs { st
 
 /// Runs a `git` subprocess (only for mutations, network ops, and rare commands) and logs it.
 pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) -> (i32, str, str) needs { std.sys.Process } {
+    run_git_impl(repo_root, args, .None, mut log)
+}
+
+/// Runs `git` with extra environment variables while preserving the caller's environment.
+pub fn run_git_env(repo_root: str, args: Vec<str>, overrides: Vec<(str, str)>, mut log: Vec<CommandLogEntry>) -> (i32, str, str) needs { std.sys.Process, std.sys.Env } {
+    let env = std.sys.Env.vars()
+    let entries: Vec<str> = []
+    for pair in env {
+        let (k, v) = pair
+        let skip = false
+        for ov in overrides {
+            if ov.0.eq(k) { skip = true }
+        }
+        if !skip { entries.push("$k=$v") }
+    }
+    for ov in overrides {
+        entries.push("${ov.0}=${ov.1}")
+    }
+    run_git_impl(repo_root, args, .Some(entries), mut log)
+}
+
+priv fn run_git_impl(repo_root: str, args: Vec<str>, env_opt: Option<Vec<str>>, mut log: Vec<CommandLogEntry>) -> (i32, str, str) needs { std.sys.Process } {
     let is_net = args.len() > 0 && (args[0] == "fetch" || args[0] == "pull" || args[0] == "push")
     let timeout: u64 = if is_net { 120_000_000_000 } else { 30_000_000_000 }
     let label = "git ${std.text.join(args, " ")}"
@@ -547,6 +817,7 @@ pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) ->
         program: "git",
         args: args.clone(),
         cwd: repo_root.clone(),
+        env: env_opt.clone(),
         stdout: .Capture,
         stderr: .Capture,
         timeout_ns: timeout,
@@ -578,28 +849,117 @@ pub fn run_git(repo_root: str, args: Vec<str>, mut log: Vec<CommandLogEntry>) ->
     (code, out_s, err_s)
 }
 
+/// Converts a byte slice into an owned `Vec<u8>`.
+pub fn bytes_vec(xs: [u8]) -> Vec<u8> {
+    if xs.len == 0 { return [] }
+    let b = std.bytes.Bytes.with_capacity(xs.len)
+    b.push_bytes(xs)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Runs a path-mutating git command, using `--pathspec-from-file --pathspec-file-nul`
+/// when `raw` is not valid UTF-8 or differs from the displayed path.
+pub fn run_git_path(
+    repo_root: str,
+    git_dir: str,
+    prefix_args: Vec<str>,
+    display: str,
+    raw: Vec<u8>,
+    mut log: Vec<CommandLogEntry>,
+) -> (i32, str, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let raw_bytes: Vec<u8> = if raw.len() == 0 { std.bytes.of_str(display) } else { raw }
+    let disp_bytes = std.bytes.of_str(display)
+    let same_utf8 = std.bytes.is_valid_utf8(raw_bytes.view_of()) && std.bytes.eq(raw_bytes.view_of(), disp_bytes.view_of())
+    let args: Vec<str> = []
+    for a in prefix_args { args.push(a.clone()) }
+    if same_utf8 {
+        args.push("--")
+        args.push(display.clone())
+        return run_git(repo_root, args, mut log)
+    }
+    let nonce = std.sys.Clock.now()
+    let data = std.bytes.Bytes.with_capacity(raw_bytes.len() + 1)
+    data.push_bytes(raw_bytes.view_of())
+    data.push_byte(0)
+    let .Some(tmp_path) = write_private_temp(git_dir, ".bliggity_path_", "$nonce", data.view_of()) else {
+        return (-1, "", "could not write temporary pathspec file")
+    }
+    args.push("--pathspec-from-file=$tmp_path")
+    args.push("--pathspec-file-nul")
+    let (rc, out, err) = run_git(repo_root, args, mut log)
+    let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    (rc, out, err)
+}
+
+/// Loads a commit's full message in-process via bit.
+pub fn load_commit_message_in_process(oid_hex: str) -> str needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env } {
+    let repo = lib.open_repo() catch { lib.Pass {} => return "" }
+    let packed = (lib.map_file("${repo.common}/packed-refs") catch { lib.Pass {} => .None }) ?? std.ReadMap.empty()
+    defer lib.unmap(move packed)
+    let store = lib.open_store(repo.common) catch { lib.Pass {} => return "" }
+    defer lib.close_store(move store)
+    let .Some(oid) = lib.Oid.from_hex(oid_hex) else { return "" }
+    let c = lib.read_commit(mut store, oid) catch { lib.Pass {} => return "" }
+    commit_full_message(c.text)
+}
+
+/// Runs the repository `prepare-commit-msg` hook via `git hook run` and returns the updated message.
+pub fn run_prepare_commit_msg_hook(
+    repo_root: str,
+    git_dir: str,
+    message: str,
+    amend: bool,
+    head_oid: str,
+    mut log: Vec<CommandLogEntry>,
+) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } {
+    let nonce = std.sys.Clock.now()
+    let content = std.bytes.of_str(message)
+    let .Some(tmp_path) = write_private_temp(git_dir, ".bliggity_commit_msg_", "$nonce", content.view_of()) else {
+        return message.clone()
+    }
+    let args: Vec<str> = ["hook", "run", "--ignore-missing", "prepare-commit-msg", "--", tmp_path.clone(), if amend { "commit" } else { "message" }]
+    if amend && !head_oid.is_empty() { args.push(head_oid.clone()) }
+    let _ = run_git(repo_root, args, mut log)
+    let updated = try { std.sys.Fs.read_text(tmp_path)? } catch { std.sys.IoError { .. } => message.clone(), std.Malformed { .. } => message.clone() }
+    let _ = try { std.sys.Fs.remove(tmp_path)? } catch { std.sys.IoError { .. } => () }
+    if updated.is_empty() { message.clone() } else { updated }
+}
+
+/// Reads the HEAD reflog (newest first) for the undo picker.
+pub fn load_reflog(git_dir: str) -> Vec<ReflogEntry> needs { std.sys.Fs } {
+    let out: Vec<ReflogEntry> = []
+    let p = "$git_dir/logs/HEAD"
+    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
+    let raw_lines = txt.lines()
+    let n = raw_lines.len()
+    let raw_idx: u64 = 0
+    while raw_idx < n {
+        let line = raw_lines[n - 1 - raw_idx]
+        let tab = line.find("\t") catch { std.NotFound { .. } => { raw_idx += 1; continue } }
+        let meta = line[0..tab].clone()
+        let msg = line[tab + 1..line.len()].trim().clone()
+        let fields = meta.split(" ")
+        if fields.len() >= 4 && is_hex_oid(fields[0]) && is_hex_oid(fields[1]) {
+            out.push(ReflogEntry {
+                index: raw_idx,
+                old_oid: fields[0].clone(),
+                new_oid: fields[1].clone(),
+                selector: "HEAD@{$raw_idx}",
+                message: msg,
+            })
+        }
+        raw_idx += 1
+    }
+    out
+}
+
 /// Applies raw patch bytes via `git apply` using a unique `O_CREAT|O_EXCL` `0600` temp file
 /// inside `git_dir` (works in linked worktrees and submodules where `.git` is a file).
 pub fn apply_patch_bytes(repo_root: str, git_dir: str, patch: [u8], cached: bool, reverse: bool, mut log: Vec<CommandLogEntry>) -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     let nonce = std.sys.Clock.now()
-    let tmp_path = "$git_dir/.bliggity_patch_${nonce}.tmp"
-    let fd = try {
-        std.os.Libc.open(tmp_path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
-    } catch {
-        std.os.Errno { .. } => return (false, "could not create exclusive temp patch file"),
+    let .Some(tmp_path) = write_private_temp(git_dir, ".bliggity_patch_", "$nonce", patch) else {
+        return (false, "could not create exclusive temp patch file")
     }
-    let wrote_ok = try {
-        let off: u64 = 0
-        while off < patch.len {
-            let n = std.os.Libc.write(fd, patch[off..patch.len])?
-            if n <= 0 { break }
-            off += n.to_u64()
-        }
-        off == patch.len
-    } catch {
-        std.os.Errno { .. } => false,
-    }
-    std.os.close_quiet(std.os.from_raw(fd))
     defer {
         let rm_ok = try {
             std.sys.Fs.remove(tmp_path)?
@@ -611,10 +971,10 @@ pub fn apply_patch_bytes(repo_root: str, git_dir: str, patch: [u8], cached: bool
             log.push(CommandLogEntry { command: "rm $tmp_path", exit_code: -1, elapsed_ms: 0, output: "failed to remove temp patch" })
         }
     }
-    if !wrote_ok { return (false, "could not write temp patch file") }
     let args: Vec<str> = ["apply", "--unidiff-zero"]
     if cached { args.push("--cached") }
     if reverse { args.push("--reverse") }
+    args.push("--")
     args.push(tmp_path.clone())
     let (code, _, err) = run_git(repo_root, args, mut log)
     (code == 0, err)
@@ -851,7 +1211,7 @@ priv fn extract_remotes(cfg: lib.Config, remote_refs: lib.Refs) -> Vec<Remote> {
         let sec = std.text.from_utf8_lossy(cfg.section(s))
         if !eq_icase(sec, "remote") { continue }
         let sub = std.text.from_utf8_lossy(cfg.sub(s))
-        if sub.is_empty() { continue }
+        if sub.is_empty() || !is_safe_ref_arg(sub) { continue }
         let k = std.text.from_utf8_lossy(cfg.key(s))
         let val = match cfg.value(s) { .Some(v) => std.text.from_utf8_lossy(v), .None => "" }
         let r = map.lookup(sub) ?? Remote { name: sub.clone() }
@@ -865,6 +1225,7 @@ priv fn extract_remotes(cfg: lib.Config, remote_refs: lib.Refs) -> Vec<Remote> {
         let rest = full[13..full.len()]
         let slash = rest.find("/") catch { std.NotFound { .. } => continue }
         let rname = rest[0..slash].clone()
+        if !is_safe_ref_arg(rname) { continue }
         if !map.contains(rname) {
             map.insert(rname.clone(), Remote { name: rname })
         }

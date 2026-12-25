@@ -3,7 +3,7 @@
 %global _build_id_links none
 
 Name:           bliggity
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Terminal UI for Git written in Blood
 
@@ -14,7 +14,7 @@ Requires:       git
 %description
 Unofficial fork and rewrite of ziggity in Blood 0.0.20, using
 maria-rcks/bit for in-process Git reads and maria-rcks/bh for
-GitHub pull request JSON parsing. Ships as a static musl binary
+GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary
 with zero git subprocess forks on load or while idle.
 
 %prep
@@ -45,6 +45,7 @@ install -Dm644 %{src_dir}/THIRD_PARTY_LICENSES.md %{buildroot}%{_datadir}/licens
 install -Dm644 %{src_dir}/vendor/bit/LICENSE %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/LICENSE
 install -Dm644 %{src_dir}/vendor/bit/THIRD-PARTY.md %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/THIRD-PARTY.md
 install -Dm644 %{src_dir}/vendor/bit/licenses/blood-MIT.txt %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/licenses/blood-MIT.txt
+install -Dm644 %{src_dir}/vendor/bit/licenses/jgit-edl.txt %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/licenses/jgit-edl.txt
 install -Dm644 %{src_dir}/vendor/bit/licenses/lgpl-2.1.txt %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/licenses/lgpl-2.1.txt
 install -Dm644 %{src_dir}/vendor/bit/licenses/musl-MIT.txt %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/licenses/musl-MIT.txt
 install -Dm644 %{src_dir}/vendor/bit/licenses/unicode.txt %{buildroot}%{_datadir}/licenses/%{name}/vendor/bit/licenses/unicode.txt
@@ -61,6 +62,7 @@ install -Dm644 %{src_dir}/vendor/ziggity/LICENSE %{buildroot}%{_datadir}/license
 %license %{_datadir}/licenses/%{name}/vendor/bit/LICENSE
 %license %{_datadir}/licenses/%{name}/vendor/bit/THIRD-PARTY.md
 %license %{_datadir}/licenses/%{name}/vendor/bit/licenses/blood-MIT.txt
+%license %{_datadir}/licenses/%{name}/vendor/bit/licenses/jgit-edl.txt
 %license %{_datadir}/licenses/%{name}/vendor/bit/licenses/lgpl-2.1.txt
 %license %{_datadir}/licenses/%{name}/vendor/bit/licenses/musl-MIT.txt
 %license %{_datadir}/licenses/%{name}/vendor/bit/licenses/unicode.txt
@@ -70,5 +72,14 @@ install -Dm644 %{src_dir}/vendor/ziggity/LICENSE %{buildroot}%{_datadir}/license
 %{_mandir}/man1/bliggity.1*
 
 %changelog
+* Fri Dec 25 2026 Den1zz <deniz@den1zz.dev> - 0.2.0-1
+- 0.2.0: interactive rebase execution, per-block conflict resolver, operation
+  continue/abort, background worker thread, UTF-8/paste input, raw non-UTF-8
+  path mutations, reflog undo picker/redo, amend hook and full message prefill,
+  remote/tag actions, mouse click-focus/drag-copy, GitHub/git.cafe CLI login,
+  lazy PR badges, editor/custom-command/keymap wiring, optional auto-fetch and
+  AI commit drafts, clean terminal suspend/reopen, and theoretical (untested)
+  macOS source-build portability.
+
 * Wed Dec 23 2026 Den1zz <deniz@den1zz.dev> - 0.1.0-1
 - Initial Linux RPM packaging (static musl x86_64 binary).

@@ -1,6 +1,6 @@
 # Maintainer: Den1zz <deniz@den1zz.dev>
 pkgname=bliggity
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Terminal UI for Git written in Blood, powered in-process by maria-rcks/bit and maria-rcks/bh"
 arch=('x86_64')
@@ -33,6 +33,7 @@ package() {
   install -Dm644 vendor/bit/LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/LICENSE"
   install -Dm644 vendor/bit/THIRD-PARTY.md "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/THIRD-PARTY.md"
   install -Dm644 vendor/bit/licenses/blood-MIT.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/blood-MIT.txt"
+  install -Dm644 vendor/bit/licenses/jgit-edl.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/jgit-edl.txt"
   install -Dm644 vendor/bit/licenses/lgpl-2.1.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/lgpl-2.1.txt"
   install -Dm644 vendor/bit/licenses/musl-MIT.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/musl-MIT.txt"
   install -Dm644 vendor/bit/licenses/unicode.txt "${pkgdir}/usr/share/licenses/${pkgname}/vendor/bit/licenses/unicode.txt"

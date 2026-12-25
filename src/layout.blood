@@ -1,0 +1,68 @@
+/// Deterministic terminal layout shared by the renderer and mouse hit-testing.
+namespace bliggity
+
+pub struct AppLayout {
+    pub cols: u64 = 100
+    pub rows: u64 = 32
+    pub body_h: u64 = 31
+    pub left_w: u64 = 33
+    pub status_y: u64 = 0
+    pub status_h: u64 = 3
+    pub files_y: u64 = 3
+    pub files_h: u64 = 8
+    pub branches_y: u64 = 11
+    pub branches_h: u64 = 7
+    pub commits_y: u64 = 18
+    pub commits_h: u64 = 10
+    pub stash_y: u64 = 28
+    pub stash_h: u64 = 3
+    pub main_x: u64 = 33
+    pub main_w: u64 = 67
+    pub main_content_x: u64 = 35
+    pub main_content_y: u64 = 2
+    pub main_content_h: u64 = 28
+}
+
+pub fn compute_layout(cols: u64, rows: u64) -> AppLayout {
+    let body_h: u64 = if rows > 2 { rows - 1 } else { 1 }
+    let left_w: u64 = if cols >= 100 { cols / 3 } else if cols >= 60 { 32 } else { cols / 2 }
+    let status_h: u64 = 3
+    let rem: u64 = if body_h > status_h { body_h - status_h } else { 4 }
+    let files_h: u64 = rem * 30 / 100
+    let branch_h: u64 = rem * 24 / 100
+    let stash_h: u64 = if rem > 16 { 4 } else { 3 }
+    let commits_h: u64 = if rem > files_h + branch_h + stash_h { rem - files_h - branch_h - stash_h } else { 4 }
+    let files_y = status_h
+    let branches_y = files_y + files_h
+    let commits_y = branches_y + branch_h
+    let stash_y = commits_y + commits_h
+    let main_content_h: u64 = if body_h > 3 { body_h - 3 } else { 1 }
+    AppLayout {
+        cols,
+        rows,
+        body_h,
+        left_w,
+        status_y: 0,
+        status_h,
+        files_y,
+        files_h,
+        branches_y,
+        branches_h: branch_h,
+        commits_y,
+        commits_h,
+        stash_y,
+        stash_h,
+        main_x: left_w,
+        main_w: if cols > left_w { cols - left_w } else { 1 },
+        main_content_x: left_w + 2,
+        main_content_y: 2,
+        main_content_h,
+    }
+}
+
+/// Returns the first visible index so `sel` stays centered inside a viewport.
+pub fn window_start(sel: u64, total: u64, visible: u64) -> u64 {
+    if total <= visible || visible == 0 || sel < visible / 2 { return 0 }
+    let s = sel - visible / 2
+    if s + visible > total { total - visible } else { s }
+}

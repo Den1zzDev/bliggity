@@ -1,0 +1,83 @@
+/// Optional AI-assisted commit message drafting via a user-configured filter command
+/// (`ai.command` reads a prompt on stdin and writes the completion to stdout).
+namespace bliggity
+
+/// Runs `script` in `cwd` with `prompt` on stdin and returns stdout on exit code 0.
+pub fn run_ai_command(script: str, cwd: str, prompt: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let cmd = std.sys.shell_command(script)
+    std.sys.in_dir(mut cmd, cwd)
+    std.sys.timeout(mut cmd, 120_000_000_000)
+    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
+    let prompt_bytes = std.bytes.of_str(prompt)
+    let write_ok = try { child.write_all(prompt_bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !write_ok {
+        child.abort()
+        return .None
+    }
+    child.close_stdin()
+    let out = try { child.close()? } catch { std.sys.IoError { .. } => return .None }
+    match out.status {
+        .Code { code } if code == 0 => .Some(out.stdout),
+        _ => .None,
+    }
+}
+
+/// Loads the combined staged diff completely in-process via bit.
+pub fn load_file_diff_in_process_combined_staged(context_lines: u64) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let out = ParsedDiff {}
+    let snap = load_snapshot_in_process(120) catch { lib.Pass {} => return out }
+    for f in snap.files {
+        if !f.has_staged { continue }
+        let d = load_file_diff_in_process(f.path.clone(), true, false, context_lines)
+        out.added_count += d.added_count
+        out.removed_count += d.removed_count
+        for ln in d.lines {
+            out.lines.push(DiffLine { kind: ln.kind, text: ln.text.clone(), old_lineno: ln.old_lineno, new_lineno: ln.new_lineno })
+        }
+    }
+    out
+}
+
+pub fn build_commit_prompt(app: App, field: str, diff: ParsedDiff) -> str needs { std.sys.Fs } {
+    let parts: Vec<str> = []
+    parts.push("You are drafting one part of a Git commit message for the staged changes below.")
+    parts.push("Reply with only the ${field} text, no Markdown fences or commentary.")
+    if field == "title" {
+        let limit = app.config.commit_summary_limit
+        parts.push("Write a concise imperative subject line under $limit characters.")
+        if app.config.ai_commit_style_defaults {
+            parts.push("Use imperative mood, no trailing period, and follow the project's recent commit style.")
+        }
+    } else {
+        let guide = app.config.commit_body_guide
+        parts.push("Write the commit body wrapped near $guide columns. Explain why the change was made, not just what changed.")
+        if app.config.ai_commit_style_defaults {
+            parts.push("Do not restate the subject as the first line; explain motivation and notable trade-offs.")
+        }
+    }
+    let instructions = load_ai_instructions(app.config.ai_commit_instructions, app.summary.git_dir)
+    if !instructions.is_empty() {
+        parts.push("Additional instructions:")
+        parts.push(instructions)
+    }
+    let context = std.bytes.Bytes.with_capacity(4096)
+    for ln in diff.lines {
+        if ln.kind is .FileHeader || ln.kind is .HunkHeader || ln.kind is .Added || ln.kind is .Removed || ln.kind is .Note {
+            context.push_str(ln.text)
+            context.push_byte('\n')
+            if context.len() > 65_536 { break }
+        }
+    }
+    parts.push("Staged diff:")
+    parts.push(context.to_str() ?? "")
+    std.text.join(parts, "\n\n")
+}
+
+priv fn load_ai_instructions(path: str, git_dir: str) -> str needs { std.sys.Fs } {
+    let p = path.trim()
+    if p.is_empty() { return "" }
+    let full = if p.starts_with("/") { p.clone() } else { "$git_dir/$p" }
+    let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
+    if txt.len() > 65536 { return "" }
+    txt
+}

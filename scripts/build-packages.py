@@ -15,6 +15,7 @@ import hashlib
 import io
 import lzma
 import os
+import re
 import shutil
 import stat
 import struct
@@ -33,6 +34,7 @@ LICENSE_FILES = [
     "vendor/bit/LICENSE",
     "vendor/bit/THIRD-PARTY.md",
     "vendor/bit/licenses/blood-MIT.txt",
+    "vendor/bit/licenses/jgit-edl.txt",
     "vendor/bit/licenses/lgpl-2.1.txt",
     "vendor/bit/licenses/musl-MIT.txt",
     "vendor/bit/licenses/unicode.txt",
@@ -49,7 +51,7 @@ SUMMARY = "Terminal UI for Git written in Blood"
 DESCRIPTION = (
     "Unofficial fork and rewrite of ziggity in Blood 0.0.20, using\n"
     "maria-rcks/bit for in-process Git reads and maria-rcks/bh for\n"
-    "GitHub pull request JSON parsing. Ships as a static musl binary\n"
+    "GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary\n"
     "with zero git subprocess forks on load or while idle."
 )
 URL = "https://github.com/Den1zzDev/bliggity"
@@ -398,7 +400,11 @@ def build_rpm(root: Path, binary: Path, out_dir: Path, version: str, release: st
             topdir = Path(tmp) / "rpmbuild"
             for sub in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
                 (topdir / sub).mkdir(parents=True)
-            spec = root / "packaging/rpm/bliggity.spec"
+            spec_src = (root / "packaging/rpm/bliggity.spec").read_text(encoding="utf-8")
+            spec_text = re.sub(r"^Version:\s*.*$", f"Version:        {version}", spec_src, count=1, flags=re.M)
+            spec_text = re.sub(r"^Release:\s*.*$", f"Release:        {release}%{{?dist}}", spec_text, count=1, flags=re.M)
+            spec = topdir / "SPECS/bliggity.spec"
+            spec.write_text(spec_text, encoding="utf-8")
             subprocess.run(
                 [
                     "rpmbuild",
@@ -612,9 +618,10 @@ def build_arch(root: Path, binary: Path, out_dir: Path, version: str, release: s
             f'  install -Dm644 "${{startdir}}/{f}" "${{pkgdir}}/usr/share/doc/${{pkgname}}/{f}"'
             for f in DOC_FILES
         )
+        arch_pkgver = version.replace("-", "_")
         pkgbuild = f"""# Maintainer: {MAINTAINER}
 pkgname=bliggity
-pkgver={version}
+pkgver={arch_pkgver}
 pkgrel={release}
 pkgdesc="{SUMMARY}, powered in-process by maria-rcks/bit and maria-rcks/bh"
 arch=('x86_64')
@@ -636,9 +643,9 @@ package() {{
         env["PKGDEST"] = str(out_dir.resolve())
         subprocess.run(["makepkg", "-f", "--nodeps"], cwd=stage, env=env, check=True)
 
-    out = out_dir / f"bliggity-{version}-{release}-x86_64.pkg.tar.zst"
+    out = out_dir / f"bliggity-{arch_pkgver}-{release}-x86_64.pkg.tar.zst"
     if not out.exists():
-        matches = sorted(out_dir.glob(f"bliggity-{version}-{release}-x86_64.pkg.tar.*"))
+        matches = sorted(out_dir.glob(f"bliggity-{arch_pkgver}-{release}-x86_64.pkg.tar.*"))
         if not matches:
             raise RuntimeError("makepkg did not produce a package archive")
         out = matches[0]
@@ -651,7 +658,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     p.add_argument("--bin", type=Path, default=None, help="Path to built static bliggity binary")
     p.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: dist/packages)")
-    p.add_argument("--version", default="0.1.0")
+    p.add_argument("--version", default="0.2.0")
     p.add_argument("--release", default="1")
     p.add_argument(
         "--targets",
@@ -661,8 +668,19 @@ def parse_args() -> argparse.Namespace:
     return p.parse_args()
 
 
+SAFE_VER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)*(?:[-+.~][0-9A-Za-z.+~-]+)*$")
+
+
+def validate_version(value: str, label: str) -> str:
+    if not SAFE_VER_RE.fullmatch(value):
+        raise SystemExit(f"error: invalid {label}: {value!r}")
+    return value
+
+
 def main() -> int:
     args = parse_args()
+    args.version = validate_version(args.version, "version")
+    args.release = validate_version(args.release, "release")
     root = args.root.resolve()
     binary = (args.bin or (root / "dist/bliggity")).resolve()
     if not binary.is_file():

@@ -40,6 +40,13 @@ pub enum FetchPruneMode {
     Off
 }
 
+@derive(Copy, Eq, Show)
+pub enum StagingSplit {
+    Off
+    On
+    Auto
+}
+
 pub fn FetchPruneMode.arg(m: FetchPruneMode) -> Option<str> {
     match m {
         .Git => .None,
@@ -238,6 +245,8 @@ pub fn RebaseAction.short(a: RebaseAction) -> str {
 
 pub struct FileStatus {
     pub path: str
+    /// Raw bytes of the path as stored in the index / working tree (for non-UTF-8 paths).
+    pub raw_path: Vec<u8> = []
     pub previous_path: Option<str> = .None
     pub index_code: u8 = ' '
     pub worktree_code: u8 = ' '
@@ -385,6 +394,28 @@ pub struct RebasePlanItem {
     pub short_hash: str
     pub subject: str
     pub action: RebaseAction = .Pick
+    /// Replacement message for `reword` actions.
+    pub message: str = ""
+}
+
+pub struct ReflogEntry {
+    pub index: u64
+    pub old_oid: str
+    pub new_oid: str
+    pub selector: str
+    pub message: str
+    pub timestamp: u64 = 0
+}
+
+pub struct ConflictBlock {
+    pub start_line: u64 = 0
+    pub end_line: u64 = 0
+    pub ours: Vec<str> = []
+    pub base: Vec<str> = []
+    pub theirs: Vec<str> = []
+    pub has_base: bool = false
+    pub ours_label: str = "ours"
+    pub theirs_label: str = "theirs"
 }
 
 /// 256-color palette indices for consistent per-author coloring across

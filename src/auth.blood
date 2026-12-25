@@ -1,0 +1,499 @@
+/// Forge detection (GitHub / git.cafe), CLI-delegated login, token fallback, and PR status jobs.
+/// Keeps bliggity's binary tiny: credentials live in `gh`/`cafe` or the user's Git credential
+/// helper, never in argv or repo-local config.
+namespace bliggity
+
+pub const FORGE_NONE: u8 = 0;
+pub const FORGE_GITHUB: u8 = 1;
+pub const FORGE_GITCAFE: u8 = 2;
+
+pub struct ForgeRepo {
+    pub kind: u8 = FORGE_NONE
+    pub host: str = ""
+    pub owner: str = ""
+    pub repo: str = ""
+    pub cli: str = ""
+    pub api_prefix: str = ""
+}
+
+pub fn ForgeRepo.name(f: ForgeRepo) -> str {
+    if f.kind == FORGE_GITHUB { "GitHub" } else if f.kind == FORGE_GITCAFE { "git.cafe" } else { "forge" }
+}
+
+/// True when `host` is a strict lowercase ASCII DNS hostname in the forge allowlist
+/// (`github.com`, `*.ghe.com`, `git.cafe`, `*.git.cafe`).
+pub fn is_valid_host(host: str) -> bool {
+    let b: [u8] = host
+    if b.len == 0 || b.len > 253 { return false }
+    if b[0] == '.' || b[0] == '-' || b[b.len - 1] == '.' || b[b.len - 1] == '-' { return false }
+    let has_dot = false
+    let label_len: u64 = 0
+    for i in 0..b.len {
+        let c = b[i]
+        if c == '.' {
+            if label_len == 0 || b[i - 1] == '-' { return false }
+            has_dot = true
+            label_len = 0
+            continue
+        }
+        let ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'
+        if !ok { return false }
+        if label_len == 0 && c == '-' { return false }
+        label_len += 1
+        if label_len > 63 { return false }
+    }
+    if !(has_dot && label_len > 0 && b[b.len - 1] != '-') { return false }
+    host.eq("github.com")
+        || (host.len() > 8 && host.ends_with(".ghe.com"))
+        || host.eq("git.cafe")
+        || (host.len() > 9 && host.ends_with(".git.cafe"))
+}
+
+/// True when `s` is a safe repository owner/repo slug (no `/`, `?`, `#`, `&`, `..`, control bytes, or leading `-`).
+pub fn is_valid_slug(s: str) -> bool {
+    let b: [u8] = s
+    if b.len == 0 || b.len > 128 { return false }
+    if b[0] == '-' || s.eq(".") || s.eq("..") { return false }
+    for c in b {
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// True when `s` contains no CR, LF, or NUL bytes (safe for line-oriented stdin protocols).
+pub fn has_no_line_breaks(s: str) -> bool {
+    let b: [u8] = s
+    for c in b {
+        if c == '\n' || c == '\r' || c == 0 { return false }
+    }
+    true
+}
+
+/// True when `url` is an `https://` URL with an allowlisted forge host, valid port, and no control bytes or userinfo.
+pub fn is_valid_pr_url(url: str) -> bool {
+    if url.len() == 0 || url.len() > 2048 { return false }
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..url.len()]
+    let raw: [u8] = url
+    for c in raw {
+        if c <= 0x20 || c == 0x7F { return false }
+    }
+    let rb: [u8] = rest
+    let auth_end = rb.len
+    for i in 0..rb.len {
+        if rb[i] == '/' || rb[i] == '?' || rb[i] == '#' {
+            auth_end = i
+            break
+        }
+    }
+    if auth_end == 0 { return false }
+    let authority = rest[0..auth_end]
+    if authority.contains("@") { return false }
+    let ab: [u8] = authority
+    let host_end = ab.len
+    for i in 0..ab.len {
+        if ab[i] == ':' {
+            host_end = i
+            break
+        }
+    }
+    if host_end < ab.len {
+        if host_end + 1 >= ab.len { return false }
+        let port_str = authority[host_end + 1..ab.len]
+        if port_str.len() > 5 { return false }
+        let port = std.num.parse_u64(port_str) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+        if port == 0 || port > 65535 { return false }
+    }
+    let host = std.text.ascii_lower_str(authority[0..host_end].clone())
+    is_valid_host(host)
+}
+
+/// Percent-encodes bytes outside `[A-Za-z0-9._~/-]` for safe URL path interpolation.
+pub fn percent_encode_path(s: str) -> str {
+    let hex: [u8] = b"0123456789ABCDEF"
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    for c in b {
+        let keep = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '.' || c == '_' || c == '~' || c == '/'
+        if keep {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex[(c >> 4).to_u64()])
+            out.push_byte(hex[(c & 0x0F).to_u64()])
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Parses an HTTPS, SSH, or SCP-style remote URL into a recognized forge repository.
+pub fn parse_forge_remote(url: str) -> Option<ForgeRepo> {
+    if !has_no_line_breaks(url) { return .None }
+    let raw = url.trim()
+    if raw.is_empty() { return .None }
+    let rest = raw.clone()
+    let scheme_https = rest.starts_with("https://")
+    let scheme_http = rest.starts_with("http://")
+    let scheme_ssh = rest.starts_with("ssh://")
+    let scheme_git = rest.starts_with("git://")
+    if scheme_https { rest = rest[8..rest.len()].clone() }
+    else if scheme_http { rest = rest[7..rest.len()].clone() }
+    else if scheme_ssh { rest = rest[6..rest.len()].clone() }
+    else if scheme_git { rest = rest[6..rest.len()].clone() }
+    let host = ""
+    let path = ""
+    if scheme_https || scheme_http || scheme_ssh || scheme_git {
+        let slash = rest.find("/") catch { std.NotFound { .. } => return .None }
+        host = rest[0..slash].clone()
+        path = rest[slash + 1..rest.len()].clone()
+    } else {
+        // SCP form: [user@]host:owner/repo
+        let colon = rest.find(":") catch { std.NotFound { .. } => return .None }
+        let before = rest[0..colon].clone()
+        path = rest[colon + 1..rest.len()].clone()
+        let at: Option<u64> = try { .Some(before.rfind("@")?) } catch { std.NotFound { .. } => .None }
+        host = match at { .Some(i) => before[i + 1..before.len()].clone(), .None => before }
+    }
+    let at2: Option<u64> = try { .Some(host.rfind("@")?) } catch { std.NotFound { .. } => .None }
+    if at2 is .Some(i) { host = host[i + 1..host.len()].clone() }
+    let port: Option<u64> = try { .Some(host.find(":")?) } catch { std.NotFound { .. } => .None }
+    if port is .Some(i) { host = host[0..i].clone() }
+    host = std.text.ascii_lower_str(host)
+    if !is_valid_host(host) { return .None }
+    let p = path.trim()
+    let p2 = if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p.clone() }
+    let p3 = if p2.ends_with(".git") { p2[0..p2.len() - 4].clone() } else { p2 }
+    let parts = p3.split("/")
+    let clean: Vec<str> = []
+    for seg in parts {
+        if !seg.is_empty() { clean.push(seg.clone()) }
+    }
+    if clean.len() < 2 { return .None }
+    let owner = clean[0].clone()
+    let repo = clean[clean.len() - 1].clone()
+    if !is_valid_slug(owner) || !is_valid_slug(repo) { return .None }
+    let is_github = host.eq("github.com") || host.ends_with(".ghe.com")
+    let is_gitcafe = host.eq("git.cafe") || host.ends_with(".git.cafe")
+    if is_github {
+        return .Some(ForgeRepo {
+            kind: FORGE_GITHUB,
+            host,
+            owner,
+            repo,
+            cli: "gh",
+            api_prefix: "https://${host}/${owner}/${repo}",
+        })
+    }
+    if is_gitcafe {
+        return .Some(ForgeRepo {
+            kind: FORGE_GITCAFE,
+            host,
+            owner,
+            repo,
+            cli: "cafe",
+            api_prefix: "https://${host}/${owner}/${repo}/pulls/",
+        })
+    }
+    .None
+}
+
+/// Finds the forge for the repository, preferring `origin`.
+pub fn detect_forge(remotes: [Remote]) -> Option<ForgeRepo> {
+    for r in remotes {
+        if r.name.eq("origin") {
+            if parse_forge_remote(r.fetch_url) is .Some(f) { return .Some(f) }
+            if parse_forge_remote(r.push_url) is .Some(f) { return .Some(f) }
+        }
+    }
+    for r in remotes {
+        if parse_forge_remote(r.fetch_url) is .Some(f) { return .Some(f) }
+        if parse_forge_remote(r.push_url) is .Some(f) { return .Some(f) }
+    }
+    .None
+}
+
+pub fn command_exists(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    if path.is_empty() { return false }
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let p = "$dir/$name"
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
+        if st_opt is .Some(st) {
+            if !(st.kind is .Dir) { return true }
+        }
+    }
+    false
+}
+
+pub fn auth_login_script(f: ForgeRepo) -> str {
+    if !is_valid_host(f.host) { return "" }
+    let host_q = shell_quote(f.host)
+    if f.kind == FORGE_GITHUB {
+        return "gh auth login --hostname $host_q --git-protocol https --web && gh auth setup-git --hostname $host_q"
+    }
+    if f.kind == FORGE_GITCAFE {
+        return "cafe auth login && cafe auth http setup"
+    }
+    ""
+}
+
+pub fn auth_status_args(f: ForgeRepo) -> Vec<str> {
+    if f.kind == FORGE_GITHUB {
+        return ["auth", "status", "--hostname", f.host.clone()]
+    }
+    ["auth", "status", "--json"]
+}
+
+pub fn auth_status_job(mut app: App, f: ForgeRepo) -> BgJob {
+    app.job_counter += 1
+    BgJob {
+        id: app.job_counter,
+        kind: BG_AUTH_OUTPUT,
+        program: f.cli.clone(),
+        args: auth_status_args(f),
+        cwd: app.summary.root.clone(),
+        label: "${f.cli} auth status",
+        timeout_ms: 10_000,
+        context: "Login status: ${f.host}",
+    }
+}
+
+pub fn auth_login_job(mut app: App, f: ForgeRepo, token: str) -> Option<BgJob> needs { std.sys.Env, std.sys.Fs } {
+    let clean_tok = token.trim().clone()
+    if !is_valid_host(f.host) || clean_tok.is_empty() || !has_no_line_breaks(clean_tok) {
+        return .None
+    }
+    app.job_counter += 1
+    if f.kind == FORGE_GITHUB && command_exists("gh") {
+        let host_q = shell_quote(f.host)
+        let script = "gh auth login --with-token --hostname $host_q && gh auth setup-git --hostname $host_q"
+        return .Some(BgJob {
+            id: app.job_counter,
+            kind: BG_AUTH_OUTPUT,
+            program: "sh",
+            args: ["-c", script],
+            cwd: app.summary.root.clone(),
+            label: "gh auth login --with-token",
+            stdin_data: "$clean_tok\n",
+            timeout_ms: 60_000,
+            context: "auth: GitHub token login",
+        })
+    }
+    let user = if f.kind == FORGE_GITHUB { "x-access-token" } else { "x-token" }
+    .Some(BgJob {
+        id: app.job_counter,
+        kind: BG_AUTH_OUTPUT,
+        program: "git",
+        args: ["credential", "approve"],
+        cwd: app.summary.root.clone(),
+        label: "git credential approve",
+        stdin_data: "protocol=https\nhost=${f.host}\nusername=$user\npassword=$clean_tok\n\n",
+        timeout_ms: 15_000,
+        context: "auth: stored Git credential for ${f.host}",
+    })
+}
+
+pub fn open_url_browser(url: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if !is_valid_pr_url(url) { return false }
+    let is_termux = std.sys.Env.var("TERMUX_VERSION") is .Some(_)
+    let is_macos = std.os.target() is .MacOs
+    let prog = if is_termux { "termux-open-url" } else if is_macos { "open" } else { "xdg-open" }
+    let args: Vec<str> = if is_termux || is_macos { [url.clone()] } else { ["--", url.clone()] }
+    let cmd = std.sys.Command {
+        program: prog,
+        args,
+        cwd: "",
+        stdout: .Null,
+        stderr: .Null,
+        timeout_ns: 0,
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return false }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(pid) => { let _ = pid; true },
+        .Err(err) => {
+            let std.sys.IoDetachError { child, error } = err
+            let _ = error
+            child.abort()
+            false
+        },
+    }
+}
+
+/// Opens the forge login menu for the current repository's remote.
+pub fn App.open_auth_menu(mut app: App) {
+    let f: ForgeRepo = ForgeRepo {}
+    if detect_forge(app.remotes) is .Some(found) {
+        f = found
+    } else {
+        f = ForgeRepo {
+            kind: FORGE_GITHUB,
+            host: "github.com",
+            cli: "gh",
+        }
+    }
+    app.auth_kind = f.kind
+    app.auth_host = f.host.clone()
+    app.auth_owner = f.owner.clone()
+    app.auth_repo = f.repo.clone()
+    app.auth_cli = f.cli.clone()
+    app.auth_api_prefix = f.api_prefix.clone()
+    app.auth_menu_items = [
+        "Sign in with ${f.cli} (${if f.kind == FORGE_GITHUB { "browser + git helper" } else { "device flow + git helper" }})",
+        "Paste a personal access token",
+        "Check login status",
+    ]
+    app.modal_cursor = 0
+    app.modal = .AuthMenu
+}
+
+pub fn App.auth_forge(app: App) -> ForgeRepo {
+    ForgeRepo {
+        kind: app.auth_kind,
+        host: app.auth_host.clone(),
+        owner: app.auth_owner.clone(),
+        repo: app.auth_repo.clone(),
+        cli: app.auth_cli.clone(),
+        api_prefix: app.auth_api_prefix.clone(),
+    }
+}
+
+pub fn App.start_auth_cli_login(mut app: App) needs { std.sys.Env, std.sys.Fs } {
+    let f = app.auth_forge()
+    if f.kind == FORGE_NONE { return }
+    if !command_exists(f.cli) {
+        app.set_toast("${f.cli} not found on PATH; install it or paste a token", true)
+        return
+    }
+    let script = auth_login_script(f)
+    if script.is_empty() {
+        app.set_toast("Invalid forge host", true)
+        return
+    }
+    app.pending_editor_cmd = script
+    app.pending_editor_terminal = true
+    app.pending_editor_label = "Login: ${f.host}"
+    app.pending_editor_kind = 1
+    app.modal = .None
+    app.set_toast("Opening ${f.cli} login; finish in the terminal", false)
+}
+
+pub fn App.submit_auth_token(mut app: App, token: str) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let clean = token.trim().clone()
+    if clean.is_empty() {
+        app.set_toast("Token cannot be empty", true)
+        return
+    }
+    let f = app.auth_forge()
+    if f.kind == FORGE_NONE { return }
+    let .Some(job) = auth_login_job(mut app, f, clean) else {
+        app.set_toast("Invalid forge host or token", true)
+        return
+    }
+    app.modal = .None
+    app.set_toast("Saving ${f.name()} credentials...", false)
+    app.dispatch_job(move job)
+}
+
+pub fn App.show_auth_status(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let f = app.auth_forge()
+    if f.kind == FORGE_NONE { return }
+    if !command_exists(f.cli) {
+        app.set_toast("${f.cli} not found on PATH", true)
+        return
+    }
+    let job = auth_status_job(mut app, f)
+    app.modal = .None
+    app.dispatch_job(move job)
+}
+
+/// Called by the host after a suspended login command exits.
+pub fn App.finish_auth_login(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    app.pending_editor_kind = 0
+    app.pr_status_attempted = false
+    app.set_toast("Login command finished; refreshing...", false)
+    app.request_pr_status()
+}
+
+/// Requests PR badges asynchronously (one-shot; skipped when no forge remote or CLI is missing).
+pub fn App.request_pr_status(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if !app.config.pr_status || app.pr_status_attempted { return }
+    app.pr_status_attempted = true
+    let .Some(f) = detect_forge(app.remotes) else { return }
+    if f.kind == FORGE_GITHUB {
+        if !command_exists("gh") { return }
+        app.job_counter += 1
+        let job = BgJob {
+            id: app.job_counter,
+            kind: BG_PR_GITHUB,
+            program: "gh",
+            args: ["pr", "list", "--state", "all", "--limit", "50", "--json", "number,title,headRefName,state,isDraft,isCrossRepository,url"],
+            cwd: app.summary.root.clone(),
+            label: "gh pr list",
+            timeout_ms: 15_000,
+            context: f.host.clone(),
+        }
+        app.dispatch_job(move job)
+    } else if f.kind == FORGE_GITCAFE {
+        if !command_exists("cafe") || !is_valid_slug(f.owner) || !is_valid_slug(f.repo) { return }
+        app.job_counter += 1
+        let job = BgJob {
+            id: app.job_counter,
+            kind: BG_PR_GITCAFE,
+            program: "cafe",
+            args: ["api", "/repos/${f.owner}/${f.repo}/pulls?limit=50"],
+            cwd: app.summary.root.clone(),
+            label: "cafe api pulls",
+            timeout_ms: 15_000,
+            context: f.api_prefix.clone(),
+        }
+        app.dispatch_job(move job)
+    }
+}
+
+pub fn App.open_branch_pr(mut app: App) needs { std.sys.Env, std.sys.Process } {
+    if app.branch_sel >= app.branches.len() { return }
+    let b = app.branches[app.branch_sel]
+    let url = pr_url_for_branch(app.prs, b.name)
+    if !url.is_empty() && is_valid_pr_url(url) {
+        if open_url_browser(url) {
+            app.set_toast("Opened PR for ${b.name}", false)
+        } else {
+            app.set_toast("Failed to open PR URL for ${b.name}", true)
+        }
+        return
+    }
+    if detect_forge(app.remotes) is .Some(f) {
+        let encoded_branch = percent_encode_path(b.name)
+        let fallback = if f.kind == FORGE_GITHUB {
+            "https://${f.host}/${f.owner}/${f.repo}/compare/$encoded_branch?expand=1"
+        } else {
+            "https://${f.host}/${f.owner}/${f.repo}"
+        }
+        if open_url_browser(fallback) {
+            app.set_toast("Opened ${f.host} page for ${b.name}", false)
+        } else {
+            app.set_toast("Failed to open ${f.host} URL for ${b.name}", true)
+        }
+    } else {
+        app.set_toast("No PR or forge remote for ${b.name}", false)
+    }
+}
+
+
+/// Lazily loads PR badges when the Branches panel becomes visible (no startup network/subprocess).
+pub fn App.maybe_request_prs(mut app: App) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if (app.focus is .Branches) && app.config.pr_status && !app.pr_status_attempted {
+        app.request_pr_status()
+    }
+}

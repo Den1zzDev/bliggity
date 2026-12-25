@@ -1,6 +1,40 @@
+# Build & Blood toolchain state
 .blood/
 dist/
 *.o
 *.ll
-bench-results.json
+*.a
+*.so
+
+# Package & release artifacts
+*.tar.gz
+*.deb
+*.rpm
+*.pkg.tar.zst
+SHA256SUMS.txt
+
+# Runtime temp files (including crash leftovers)
 .bliggity_patch.tmp
+.bliggity_*.tmp
+*.tmp
+
+# Local config, credentials, and keys (never commit)
+bliggity.ini
+ziggity.ini
+.ziggity.ini
+.env
+.env.*
+hosts.yml
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# Scratch & editor leftovers
+bench-results.json
+*.swp
+*.swo
+*~
+.DS_Store

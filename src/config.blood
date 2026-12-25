@@ -42,16 +42,24 @@ pub struct Config {
     pub fetch_prune: FetchPruneMode = .Git
     pub commit_summary_limit: u64 = 50
     pub commit_body_guide: u64 = 72
-    pub auto_fetch_ms: u64 = 3500
+    /// Idle auto-fetch interval in ms. 0 disables background fetch (default, preserves 0 idle git work).
+    pub auto_fetch_ms: u64 = 0
     pub soft_wrap: bool = false
     pub show_file_tree: bool = false
-    pub staging_split: bool = false
+    pub staging_split: StagingSplit = .Auto
     pub editor_command: str = ""
+    pub editor_preset: str = ""
+    pub editor_in_terminal: Option<bool> = .None
+    pub prepare_commit_msg_hook: bool = true
+    pub pr_status: bool = true
     pub ai_command: str = ""
     pub ai_commit_auto_title: bool = false
     pub ai_commit_auto_description: bool = false
     pub ai_commit_style_defaults: bool = true
+    pub ai_commit_instructions: str = ""
+    pub ai_pr_instructions: str = ""
     pub custom_commands: Vec<CustomCommand> = []
+    pub keybindings: Map<str, str> = Map.new()
     pub legacy_config_warning: bool = false
     pub warnings: Vec<str> = []
 }
@@ -121,6 +129,13 @@ pub fn Config.apply_ini(mut cfg: Config, text: str) {
             }
             continue
         }
+        if key.starts_with("key.") {
+            let k = key[4..key.len()]
+            if !k.is_empty() && !val.is_empty() {
+                cfg.keybindings.insert(k.clone(), val.clone())
+            }
+            continue
+        }
         match key {
             "file_sort" => cfg.file_sort = if eq_icase(val, "status") { .Status } else { .Name },
             "branch_sort" => cfg.branch_sort = if eq_icase(val, "alphabetical") || eq_icase(val, "name") { .Alphabetical } else { .Date },
@@ -146,14 +161,35 @@ pub fn Config.apply_ini(mut cfg: Config, text: str) {
             "commit_body_guide" => {
                 if parse_pos_u64(val) is .Some(n) { cfg.commit_body_guide = n }
             }
-            "soft_wrap" => cfg.soft_wrap = parse_bool(val),
+            "soft_wrap" | "wrap_diff" => cfg.soft_wrap = parse_bool(val),
             "show_file_tree" => cfg.show_file_tree = parse_bool(val),
-            "staging_split" => cfg.staging_split = parse_bool(val),
+            "staging_split" => {
+                if eq_icase(val, "auto") { cfg.staging_split = .Auto }
+                else if eq_icase(val, "on") || eq_icase(val, "true") || eq_icase(val, "1") || eq_icase(val, "split") { cfg.staging_split = .On }
+                else { cfg.staging_split = .Off }
+            }
+            "auto_fetch_ms" => {
+                if parse_u64_opt(val) is .Some(n) {
+                    cfg.auto_fetch_ms = if n > 86_400_000 { 86_400_000 } else { n }
+                }
+            }
+            "fetch_interval_secs" => {
+                if parse_u64_opt(val) is .Some(n) {
+                    let clamped = if n > 86_400 { 86_400 } else { n }
+                    cfg.auto_fetch_ms = clamped * 1000
+                }
+            }
+            "pr_status" => cfg.pr_status = parse_bool(val),
+            "prepare_commit_msg_hook" => cfg.prepare_commit_msg_hook = parse_bool(val),
             "editor_command" => cfg.editor_command = val.clone(),
-            "ai.command" => cfg.ai_command = val.clone(),
-            "ai.commit.auto_title" => cfg.ai_commit_auto_title = parse_bool(val),
-            "ai.commit.auto_description" => cfg.ai_commit_auto_description = parse_bool(val),
-            "ai.commit.style_defaults" => cfg.ai_commit_style_defaults = parse_bool(val),
+            "editor_preset" => cfg.editor_preset = val.clone(),
+            "editor_in_terminal" => cfg.editor_in_terminal = if val.is_empty() { .None } else { .Some(parse_bool(val)) },
+            "ai.command" | "ai_command" => cfg.ai_command = val.clone(),
+            "ai.commit.auto_title" | "auto_generate_commit_title" => cfg.ai_commit_auto_title = parse_bool(val),
+            "ai.commit.auto_description" | "auto_generate_commit_description" => cfg.ai_commit_auto_description = parse_bool(val),
+            "ai.commit.style_defaults" | "ai_commit_style_defaults" => cfg.ai_commit_style_defaults = parse_bool(val),
+            "ai.commit.instructions" => cfg.ai_commit_instructions = val.clone(),
+            "ai.pr.instructions" => cfg.ai_pr_instructions = val.clone(),
             _ => (),
         }
     }
@@ -215,6 +251,11 @@ priv fn parse_bool(s: str) -> bool {
 priv fn parse_u8(s: str) -> Option<u8> {
     let v = std.num.parse_u64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
     if v <= 255 { .Some(v.to_u8()) } else { .None }
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    let v = std.num.parse_u64(s) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some(v)
 }
 
 priv fn parse_pos_u64(s: str) -> Option<u64> {

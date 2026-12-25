@@ -144,6 +144,22 @@ pub fn base64_encode(input: [u8]) -> str {
     out.to_str() ?? ""
 }
 
+/// Single-quotes a value for a POSIX shell command string.
+pub fn shell_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len + 2)
+    out.push_byte('\'')
+    let d: [u8] = s
+    for b in d {
+        if b == '\'' {
+            out.push_str("'\\''")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('\'')
+    out.to_str() ?? "''"
+}
+
 /// Sanitizes text for safe single-line terminal rendering (strips control chars).
 pub fn single_line(s: str) -> str {
     if !terminal.has_term_hazard(s) && !s.contains("\n") && !s.contains("\r") && !s.contains("\t") {

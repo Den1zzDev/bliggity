@@ -1,40 +1,46 @@
 # Agent and contributor guide
 
-`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in Blood `0.0.20`. It uses [maria-rcks/bit](https://github.com/maria-rcks/bit) and [maria-rcks/bh](https://github.com/maria-rcks/bh) in-process.
+`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in Blood `0.0.20`. It embeds [maria-rcks/bit](https://github.com/maria-rcks/bit) and [maria-rcks/bh](https://github.com/maria-rcks/bh) in-process.
 
 ## Repository map
 
-- `package.blood` and `package.lock` define the Blood manifest (`toolchain: "0.0.20"`, dependencies `tui`, `git`, and `regex`, and FFI symbols for `vendor/bit/lib/`).
-- `vendor/bit/lib/` holds 40 Blood source files from `maria-rcks/bit` (GPL-2.0-only) for the in-process Git engine.
-- `vendor/bh/json.blood` holds the pure-Blood JSON parser from `maria-rcks/bh` (MIT) for pull request status output.
-- `src/main.blood` handles fast `--help` and `--version` exits and root service wiring.
-- `src/model.blood` defines domain structs, enums, sorting, and the author palette and initials.
-- `src/config.blood` parses INI config from `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, and `<git_dir>/{ziggity,bliggity}.ini`.
-- `src/textmatch.blood` implements ASCII case-insensitive search, subsequence fuzzy match, timestamp and age formatting, base64 encoding for OSC 52, and the single-line sanitizer.
-- `src/git_engine.blood` loads `RepoSnapshot` and diff previews in-process via `lib.diff_lines`, and runs subprocess `git` for mutating and network commands.
-- `src/diff.blood` parses unified diffs, adapts in-process `xdiff`, and builds single-hunk and single-line raw-byte patches.
-- `src/worddiff.blood` computes bounded LCS word-level diff spans.
-- `src/sidebyside.blood` aligns side-by-side diff rows with old and new line numbers and word spans.
-- `src/filetree.blood` builds the flattened directory tree for the Files panel.
-- `src/graphlanes.blood` calculates inline DAG lanes with a hollow `○` HEAD marker.
-- `src/donut.blood` computes the rotating ASCII torus for the Status panel about splash.
-- `src/prstatus.blood` defines the pull request status loader and `bh.parse_json` decoder.
-- `src/app.blood` holds `App` state, key and mouse handlers, modals, and refresh logic.
-- `src/tui_view.blood` renders the declarative `pkg/tui` view.
-- `src/tui_host.blood` runs the custom `pkg/tui` host loop with zero idle ticks unless the Status donut is visible, and emits OSC 52 sequences.
-- `src/bliggity_tests.blood` contains unit, real-repository `TempDir`, pull request JSON, and headless `pkg/tui` tests.
-- `build.sh` builds the static musl LTO stripped binary at `dist/bliggity`.
-- `packaging/` holds `man/bliggity.1`, `arch/PKGBUILD`, `debian/{control,copyright,changelog}`, and `rpm/bliggity.spec`.
-- `scripts/install.sh` installs the binary, man page, docs, and licenses under `PREFIX` (default `~/.local`).
-- `scripts/build-packages.sh` and `scripts/build-packages.py` build `.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`.
-- `scripts/verify.sh` runs the 7-step verification gate.
-- `docs/` holds `ARCHITECTURE.md`, `comparison.md`, `features.md`, `keybindings.md`, `configuration.md`, `bench/README.md`, and `bench/results.json`.
+- `package.blood` and `package.lock`: Blood manifest (`toolchain: "0.0.20"`, dependencies `tui`, `git`, `regex`, and FFI symbols for `vendor/bit/lib/` plus macOS `_NSGetExecutablePath`).
+- `vendor/bit/lib/`: 26 `namespace lib` Blood source files from `maria-rcks/bit` (GPL-2.0-only) for the in-process Git engine.
+- `vendor/bh/json.blood`: pure-Blood JSON parser from `maria-rcks/bh` (MIT) for pull request status output.
+- `src/main.blood`: fast `--help` and `--version` exits, hidden `--sequence-editor` and `--rebase-editor` helpers, and root service wiring (including `DarwinExeSys`).
+- `src/model.blood`: domain structs, enums, sorting, author palette, and initials.
+- `src/config.blood`: INI config loader for `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, and `<git_dir>/{ziggity,bliggity}.ini`.
+- `src/textmatch.blood`: ASCII case-insensitive search, subsequence fuzzy match, timestamp and age formatting, base64 encoding for OSC 52, shell quoting, and single-line sanitization.
+- `src/input.blood`: UTF-8 cursor editing, paste sanitization, and commit message split/join helpers.
+- `src/keymap.blood`: key-spec parsing and `key.<action>` / `command.<key>` bindings.
+- `src/layout.blood` and `src/mouse.blood`: shared layout metrics for click focus, row selection, and drag-to-copy via OSC 52.
+- `src/conflict.blood`: conflict marker parser and per-block resolver.
+- `src/editor.blood` and `src/ai.blood`: editor presets/templates and stdin/stdout AI commit draft filter.
+- `src/background.blood`: `BgJob`/`BgResult`, worker thread loop, blocking test runner, and result application.
+- `src/auth.blood`: GitHub and git.cafe remote detection, `gh`/`cafe` login delegation, stdin token fallback, cross-platform browser launch, and lazy PR badge requests.
+- `src/git_engine.blood`: in-process `RepoSnapshot` and diff previews via `lib.diff_lines`, reflog loading, `prepare-commit-msg` execution, and subprocess `git` calls (including raw-path pathspec-file mutations).
+- `src/diff.blood`: unified diff parsing, in-process `xdiff` adapter, and single-hunk/single-line raw-byte patch builders.
+- `src/worddiff.blood` and `src/sidebyside.blood`: bounded LCS word-level spans and aligned side-by-side rows.
+- `src/filetree.blood`, `src/graphlanes.blood`, and `src/donut.blood`: flattened Files tree, inline DAG lanes with hollow `○` HEAD marker, and Status ASCII torus.
+- `src/prstatus.blood`: GitHub and git.cafe PR JSON parsers via `bh.parse_json`.
+- `src/app.blood`: `App` state, `DarwinExeSys` (`_NSGetExecutablePath`) and Linux `/proc/self/exe` lookup, key and mouse dispatch, modals, and refresh logic.
+- `src/tui_view.blood`: declarative `pkg/tui` view.
+- `src/tui_host.blood`: custom `pkg/tui` host loop with zero idle ticks unless the Status donut is visible, background worker channels and `WakeChannel`, bracketed paste, clean `Host.close`/reopen suspension for interactive external commands, and OSC 52 output.
+- `src/bliggity_tests.blood`: 25 unit, real-repository `TempDir`, conflict/rebase/auth/undo/raw-path/security integration, PR JSON, and headless `pkg/tui` tests.
+- `build.sh`: builds the static musl LTO stripped binary on Linux and delegates to `blood build` on macOS (untested; maintainer does not own a Mac).
+- `packaging/`: `man/bliggity.1`, `arch/PKGBUILD`, `debian/{control,copyright,changelog}`, and `rpm/bliggity.spec`.
+- `scripts/`: `install.sh` (POSIX/BSD-compatible install and SHA-256 verification), `build-packages.sh`, `build-packages.py` (`.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`, `SHA256SUMS.txt`), and `verify.sh` (7-step gate).
+- `docs/`: `ARCHITECTURE.md`, `AUTH.md`, `comparison.md`, `features.md`, `keybindings.md`, `configuration.md`, `bench/README.md`, and `bench/results.json`.
 
 ## Enforced rules
 
-1. Keep primary Git read paths in-process through `vendor/bit/lib/`. Only `ctrl+l` (`git log --graph`) and `W`-marked branch diffs (`git diff A...B`) call `git` for reads.
+1. Keep primary Git read paths in-process through `vendor/bit/lib/`. Only `ctrl+l` (`git log --graph`) and `W`-marked branch diffs (`git diff A...B --`) invoke `git` for reads.
 2. Keep `vendor/bit/LICENSE`, `vendor/bit/THIRD-PARTY.md`, `vendor/bit/licenses/*`, `vendor/bh/LICENSE`, `vendor/ziggity/LICENSE`, `LICENSE` (GPL-2.0-only), `NOTICE`, `ORIGINS.md`, and `THIRD_PARTY_LICENSES.md` accurate whenever vendored files change.
-3. Never auto-read `.ziggity.ini` from a working tree.
-4. Pass explicit `args: Vec<str>` arrays to `std.sys.Command` without a shell. Always place `--` before path operands in `git add`, `git restore`, and `git checkout`.
-5. Keep build outputs (`.blood/`, `dist/`, `*.o`, `*.ll`) out of git.
-6. Run `./scripts/verify.sh` before committing or opening a pull request.
+3. Load config strictly from `BLIGGITY_CONFIG`, `ZIGGITY_CONFIG`, and `<git_dir>/{ziggity,bliggity}.ini`. Refuse working-tree `.ziggity.ini`.
+4. Pass explicit `args: Vec<str>` arrays to `std.sys.Command` for internal Git and CLI commands. Guard refs, remotes, tags, and URLs with `is_safe_ref_arg` (reject leading `-`, `\r`, `\n`, `\0`) and insert `--` before operands where supported. Route non-UTF-8 paths through a `0600` `--pathspec-from-file --pathspec-file-nul` temp file. Treat `command.<key>`, `editor_command`, and `ai.command` as trusted-config shell commands only.
+5. Validate untrusted forge values before use: `is_valid_host` (`github.com`, `*.ghe.com`, `git.cafe`, `*.git.cafe` with non-empty wildcard prefix), `is_valid_slug` for API paths, `has_no_line_breaks` for `git credential approve` stdin and tokens, and `is_valid_pr_url` (`https://`, allowlisted forge host, port `1..=65535`, no userinfo or controls). Launch `xdg-open -- <url>` on Linux, `open <url>` on macOS, or `termux-open-url <url>` on Termux.
+6. Guard repository file reads and writes with `is_safe_repo_rel_path` / `is_safe_repo_rel_bytes` and `O_NOFOLLOW` + `S_ISREG` (`read_repo_file_nofollow`, `write_repo_file_nofollow` using `ftruncate` after `ino`/`dev` verification, `read_disk_preview_safe`). Write runtime temp files inside `git_dir` with `write_private_temp` (`O_CREAT | O_EXCL | O_CLOEXEC`, mode `0600`, nonce in name). Validate reflog/undo/redo OIDs with `is_hex_oid` and helper CLI arguments (`is_digits_only`, `is_hex_oid`) in `src/main.blood`.
+7. Render dynamic and user-entered text through `v.text_untrusted(single_line(...))`. Strip C0, DEL, C1, surrogates, and BiDi controls in `is_text_scalar` and `sanitize_paste`.
+8. Keep macOS code paths target-gated (`@target(os: "macos")` and `std.os.target() is .MacOs`) and shell scripts BSD-safe (`mkdir -p` + `install -m`, `shasum -a 256` fallback, `otool -L` and `stat -f%z` on Darwin). Document macOS as theoretically supported from source and untested because the maintainer does not own a Mac.
+9. In GitHub Actions, pass inputs and job outputs through `env:`, validate version/tag strings before shell or package-spec use, scope `contents: write` to `publish-release` only, and match `SHA256SUMS.txt` filenames with exact string comparison (`awk -v f=... '$2 == f'`).
+10. Keep build outputs, temp files, packages, local configs, and credentials out of git (see `.gitignore`), and run `./scripts/verify.sh` before committing or opening a pull request.

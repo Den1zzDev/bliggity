@@ -1,10 +1,10 @@
 # Comparison between bliggity and upstream ziggity
 
-This page compares the unofficial Blood fork `bliggity 0.1.0` against upstream [simoarpe/ziggity](https://github.com/simoarpe/ziggity) (`0.77.0-dev` built locally from `e0d7f269afa0fd2df6a10750a8b71ba21502bded`).
+This page compares `bliggity 0.2.0` against upstream [simoarpe/ziggity](https://github.com/simoarpe/ziggity) (`0.77.0-dev` baseline at `e0d7f269afa0fd2df6a10750a8b71ba21502bded`). The table below records the `0.1.0` snapshot in [docs/bench/results.json](bench/results.json). `0.2.0` keeps the same zero-subprocess read architecture.
 
 ## Benchmarks
 
-Both binaries ran on the `ziggity` repository (`e0d7f269`) using upstream `ziggity`'s `docs/bench/bench.py --reps 3 --window 10`. The sanitized raw output and binary SHA-256 hashes live in [docs/bench/results.json](bench/results.json).
+Both binaries ran on the `ziggity` repository using upstream `ziggity`'s `docs/bench/bench.py --reps 3 --window 10`. Sanitized raw output and binary SHA-256 hashes live in [docs/bench/results.json](bench/results.json).
 
 | Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
 | --- | ---: | ---: |
@@ -20,21 +20,26 @@ Both binaries ran on the `ziggity` repository (`e0d7f269`) using upstream `ziggi
 | Own CPU time over 10 seconds | 0 ms | 0 ms |
 | Total CPU including git children | 0 ms | 195.1 ms |
 
-Per-run RSS peaks across the 3 repetitions were `3.98`, `8.44`, and `4.88 MiB` for `bliggity`, and `13.23`, `15.12`, and `16.90 MiB` for `ziggity`.
-
-During the 10-second idle window, upstream `ziggity` runs a background `git fetch --all` about 3 seconds after startup and polls refs every 2 seconds. `bliggity 0.1.0` does not auto-fetch or poll in the background, so its idle subprocess and child CPU counts stay at zero. On the initial load burst alone, before any fetch, `bliggity` spawns 0 `git` processes and `ziggity` spawns 20.
+On the local Linux `x86_64` build, `bliggity 0.2.0` is `2,391,024 B` (`2.28 MiB`, `+408,320 B` / `+20.6%` vs `0.1.0`) with 0 dynamic libraries and `0.091 ms` to `0.159 ms` median `--version` startup (30 runs via Python `subprocess.run`), still smaller than upstream `ziggity`'s `2.4 MiB` binary. On the `bliggity` checkout, settled RSS is `3.46 MiB` (`0.1.0` was `3.14 MiB` on the `ziggity` repo) with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU): PR badges load lazily when Branches opens, and background auto-fetch is opt-in (`auto_fetch_ms = 0`).
 
 ## Where bliggity is ahead
 
-- `maria-rcks/bit` reads status, branches, tags, remotes, commits, stashes, and diffs in-process without spawning `git`.
-- The static binary is `1,982,704 B`, smaller than `2,464,360 B` on the same Linux `x86_64` machine.
-- Median `--version` startup is `0.130 ms`, faster than `0.189 ms`.
-- Settled RSS is `3.14 MiB` and median peak RSS is `4.88 MiB`, lower than `13.18 MiB` and `15.12 MiB`.
-- The terminal UI uses Blood's `pkg/tui` and `pkg/terminal` with no C UI library.
+- `maria-rcks/bit` reads status, branches, tags, remotes, commits, stashes, reflogs, and diffs in-process without spawning `git`.
+- The static binary remains smaller than upstream `ziggity` in `0.2.0`.
+- Interactive rebase plans execute through pure-Blood helpers without requiring an external editor, and conflict resolution works per block inside the TUI.
+- Login delegates to host CLIs (`gh`, `cafe`) or `git credential approve` without storing tokens in repo config or logs; PR loading never touches startup or idle loops.
+- The terminal UI uses Blood's `pkg/tui` and `pkg/terminal` with no C UI library and no new runtime dependencies in `0.2.0`.
 
-## Where upstream ziggity is ahead
+## Where upstream ziggity is still ahead or different
 
-- Upstream `ziggity` executes interactive rebases, generates AI commit and pull request messages, resolves conflicts block by block, supports mouse click and drag-to-copy, remaps keys, runs custom shell commands, provides an HTTPS credential askpass helper, and auto-fetches in the background.
-- Upstream `ziggity` runs on macOS, Linux, Windows, and Android (Termux). `bliggity 0.1.0` is tested on Linux `x86_64` only.
+- Upstream `ziggity` runs on macOS, Linux, Windows, and Android (Termux). `bliggity 0.2.0` is tested on Linux `x86_64` only. macOS arm64 builds are supported in theory from source (`build.sh`, `_NSGetExecutablePath`, `open`, BSD-safe scripts; Command Line Tools expected rather than full `Xcode.app`), but the maintainer does not own a Mac and has no way to test macOS builds.
+- Upstream `ziggity` enables background auto-fetch polling by default; `bliggity` keeps zero idle work by default and makes fetch opt-in.
+- Upstream `ziggity` includes mouse drag selection inside dialogs, custom patch and rebase-magic workflows, commit metadata editing, worktrees and submodules panels, bisect navigation, GPG signature verification, range selection across lists, global `/` filtering on branches/commits/tags, AI PR description generation, in-TUI HTTPS askpass prompts, and automatic SSH/HTTPS fallback.
+- Upstream `ziggity` offers more granular progress and cancellation on mutations; `bliggity` queues operations on one worker thread and waits for an active child on quit.
 - Zig `0.17.1` is more mature than pre-alpha Blood `0.0.20`.
 - Upstream `ziggity` uses MIT. `bliggity` uses GPL-2.0-only because it vendors `maria-rcks/bit`.
+
+## Compared with lazygit and gitui
+
+- **lazygit**: `bliggity` covers daily file, staging, branch, commit, stash, and diff workflows, interactive rebase plans, undo, remote and tag actions, mouse focus and copy, key remaps, custom commands, and PR badges while keeping reads in-process. `lazygit` still leads on range selection, worktrees, bisect, custom patch magic, commit copy/paste, global filtering, pull/push mode menus, and staging line-range selection.
+- **gitui**: `bliggity` shares keyboard-driven staging and low overhead, and adds an inline DAG, side-by-side word diffs, OSC 52 yank, mouse focus and copy, and auth/PR support. `gitui` still leads on submodule support, GPG signing workflows, and cross-platform benchmarks on giant repositories.

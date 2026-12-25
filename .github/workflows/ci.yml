@@ -23,7 +23,7 @@ jobs:
           tmp=$(mktemp -d)
           curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
           curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
-          (cd "${tmp}" && grep "  ${archive}$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+          (cd "${tmp}" && awk -v f="${archive}" '$2 == f { print; found=1 } END { exit !found }' SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
           mkdir -p "$HOME/.local/blood"
           tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
           rm -rf "${tmp}"

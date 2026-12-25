@@ -1,69 +1,51 @@
 # bliggity
 
-`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.20`. It uses two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
+`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.20`. It embeds two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
 
-- [maria-rcks/bit](https://github.com/maria-rcks/bit) (`vendor/bit/lib/`) runs Git reads in-process. It handles repository discovery, the object store, packed and loose refs, the index, status diffs, rename detection, commit history, ahead and behind counts, and `xdiff` line diffing with 0 `git` subprocess forks on load or while idle.
-- [maria-rcks/bh](https://github.com/maria-rcks/bh) (`vendor/bh/json.blood`) parses GitHub pull request JSON output in pure Blood.
+- [maria-rcks/bit](https://github.com/maria-rcks/bit) (`vendor/bit/lib/`) runs Git reads in-process: repository discovery, the object store, packed and loose refs, the index, status diffs, rename detection, commit history, ahead and behind counts, and `xdiff` line diffing with 0 `git` subprocess forks on load or while idle.
+- [maria-rcks/bh](https://github.com/maria-rcks/bh) (`vendor/bh/json.blood`) parses GitHub and git.cafe pull request JSON output in pure Blood.
 
-Both Blood and `bliggity` are pre-1.0 software. `bliggity` still spawns `git` for mutating commands, network operations, the full-screen `ctrl+l` graph viewer (`git log --graph`), and `W`-marked branch comparisons (`git diff A...B`).
+Both Blood and `bliggity` are pre-1.0 software. `bliggity` spawns `git` for mutating commands, network operations, the full-screen `ctrl+l` graph viewer (`git log --graph`), and `W`-marked branch comparisons (`git diff A...B`). In `0.2.0`, those operations run on a background worker thread so navigation stays responsive.
 
 > `bliggity` is an independent unofficial fork. It is not affiliated with, endorsed by, or sponsored by Simone Arpe (`ziggity`), `maria-rcks`, or the Blood maintainers.
 
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](LICENSE)
 
-## When to use bliggity or upstream ziggity
+## What is new in 0.2.0
 
-Use upstream [ziggity](https://github.com/simoarpe/ziggity) if you want interactive rebase execution, AI commit generation, mouse drag-to-copy, per-block conflict editing, custom keybinding remaps, background auto-fetch, or Windows, macOS, and Android releases.
+- **Interactive rebase execution:** plan `pick`, `reword`, `edit`, `squash`, `fixup`, and `drop`, reorder with `ctrl+j`/`ctrl+k`, edit reword messages in a multiline dialog, and run through hidden pure-Blood sequence and commit editor helpers. The operation menu (`m`) continues, skips, or aborts merge, rebase, cherry-pick, and revert, and resets bisect.
+- **Per-block conflict resolver:** press `enter` on a conflicted file to walk conflict blocks with `o`/`t`/`b`/`B`/`u` and auto-stage when the last block resolves. Press `space` for whole-file ours, theirs, or mark-resolved.
+- **Non-blocking operations:** fetch, pull, push, merge, rebase, cherry-pick, revert, reset, commit, rebase plans, custom commands, AI drafts, PR queries, and auth commands run on a worker thread and wake the UI through `WakeChannel`.
+- **Undo and amend:** `ctrl+z` opens a HEAD reflog picker with confirmation, `ctrl+y` redoes, amend (`A`) prefills the full commit message and trailers and runs `prepare-commit-msg` when enabled, and `w` commits with `--no-verify`.
+- **UTF-8, paste, and raw paths:** text fields support Unicode cursor editing and bracketed paste. Non-UTF-8 paths pass to Git through `--pathspec-from-file --pathspec-file-nul` `0600` temp files or raw unlink.
+- **Remote and tag actions:** add, edit, remove, and fetch remotes; create, checkout, delete, and push tags; tag from Commits; checkout a commit detached; and open PR or forge compare pages (`o`/`G`).
+- **GitHub and git.cafe login (`L`):** delegates to `gh` and `cafe` CLI login plus Git credential helper setup, with a masked token fallback piped via stdin to `gh auth login --with-token` or `git credential approve`. PR badges load lazily when Branches opens. See [docs/AUTH.md](docs/AUTH.md).
+- **Clean terminal suspend:** interactive editors and login CLIs close `terminal.Host` (restoring cooked termios and exiting alt screen, mouse, and Kitty keyboard modes) and run with `own_group: false` before reopening the TUI.
+- **Mouse and config:** click-to-focus, row selection, tree collapse, split-staging cursor placement, and drag-to-copy via OSC 52. Wired `staging_split`, `editor_command`/presets, `command.<key>`, `key.<action>`, `commit_graph_scope`, opt-in `auto_fetch_ms`, `pr_status`, and optional AI commit drafts.
+- **Theoretical macOS support:** target-gated `_NSGetExecutablePath` (`DarwinExeSys`), `open` browser launch, `blood build` path in `build.sh`, BSD-safe `install.sh`, and `otool -L` / `stat -f%z` in `verify.sh`. Untested because the maintainer does not own a Mac and has no way to test it.
 
-Use `bliggity` if you want a smaller static Linux `x86_64` binary with lower idle memory and zero `git` subprocesses on load or while idle, or if you want a working example of `maria-rcks/bit`, `maria-rcks/bh`, and Blood's `pkg/tui` together.
-
-## Benchmark comparison against upstream ziggity
-
-Every number below comes from running upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at commit `e0d7f269`. It compares the static musl `dist/bliggity` (`0.1.0`) binary against a local build of `ziggity` (`0.77.0-dev`, built with `zig build -Doptimize=ReleaseSafe`). The sanitized per-run data and binary SHA-256 hashes live in [docs/bench/results.json](docs/bench/results.json).
-
-Lower is better on every row.
-
-| Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` | Difference |
-| --- | ---: | ---: | --- |
-| Binary size | 1.9 MiB (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) | 20% smaller static binary |
-| Dynamic libraries linked | 0 (static musl) | 0 (static) | Both ship no dynamic libraries |
-| Process startup (median of 30) | 0.130 ms | 0.189 ms | 1.45x faster `--version` run |
-| Git subprocesses to load repository | 0 | 20 | Reads run in-process through `maria-rcks/bit` |
-| Peak git processes in parallel | 0 | 6 | No startup fork burst |
-| Network during load | none | none | Neither waits on the network |
-| Resident memory once settled (median) | 3.14 MiB | 13.18 MiB | 4.2x lower idle RSS |
-| Peak resident memory (median of per-run peaks) | 4.88 MiB | 15.12 MiB | 3.1x lower (runs: 3.98 to 8.44 versus 13.23 to 16.90 MiB) |
-| Git subprocesses over 10 seconds idle | 0 | 38 | No idle polling forks |
-| Own CPU time over 10 seconds | 0 ms | 0 ms | Both fall below `ps`'s 10 ms granularity |
-| Total CPU including git children | 0 ms | 195.1 ms | No child `git` CPU used while idle |
-
-### Notes on these numbers
-
-- `maria-rcks/bit` reads refs, status, commits, remotes, stashes, and diffs directly from `.git/` in-process.
-- `main()` handles `--help` and `--version` before opening the repository or creating the TUI runtime, and `build.sh` drops `@llvm.global_ctors` (the same trick used in `maria-rcks/bit/build.sh`).
-- Binary extension filtering, `stat`-based `512 KiB` caps on disk previews, and immediate `lib.Store` closing keep settled RSS at `3.14 MiB` on the benchmarked `ziggity` checkout.
-- During the 10-second idle window, upstream `ziggity` runs a background `git fetch --all` about 3 seconds after startup and polls refs every 2 seconds. That background work accounts for part of its idle subprocess and child CPU totals. See [docs/comparison.md](docs/comparison.md) for details.
+See [docs/features.md](docs/features.md) for panel-by-panel status and remaining gaps.
 
 ## Install
 
-Linux `x86_64` packages are built for Arch, Debian/Ubuntu, and RPM distributions. Windows and macOS packages are not available yet.
+Prebuilt Linux `x86_64` packages ship for Arch, Debian/Ubuntu, RPM distributions, and portable `.tar.gz`. Windows packages are not available yet.
 
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```sh
-sudo pacman -U bliggity-0.1.0-1-x86_64.pkg.tar.zst
+sudo pacman -U bliggity-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Debian and Ubuntu (`.deb`)
 
 ```sh
-sudo apt install ./bliggity_0.1.0-1_amd64.deb
+sudo apt install ./bliggity_0.2.0-1_amd64.deb
 ```
 
 ### Fedora, RHEL, and openSUSE (`.rpm`)
 
 ```sh
-sudo dnf install ./bliggity-0.1.0-1.x86_64.rpm
+sudo dnf install ./bliggity-0.2.0-1.x86_64.rpm
 ```
 
 ### Portable tarball or local install
@@ -72,16 +54,23 @@ sudo dnf install ./bliggity-0.1.0-1.x86_64.rpm
 ./scripts/install.sh
 ```
 
-`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.1.0` to download and SHA-256-verify the release tarball.
+`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.2.0` on Linux `x86_64` to download and SHA-256-verify the release tarball.
+
+### macOS (theoretical, untested)
+
+`bliggity` should compile and run on macOS arm64 (macOS 15+) when built from source using `./build.sh` (`blood build bliggity.main`). It uses target-gated `_NSGetExecutablePath` (LLVM IR verified for `aarch64-apple-darwin`) for interactive rebase helpers, `open` for browser links, Blood's target-aware `std.os` flags, and BSD-safe `scripts/install.sh` and `scripts/verify.sh` helpers. Note that `vendor/bit/lib/repo.blood` expects Command Line Tools and bails out when `/var/db/xcode_select_link` points to full `Xcode.app`.
+
+No prebuilt macOS binaries are published, and **the maintainer does not own a Mac and has no way to test macOS builds**. If you run it on a Mac, please report build or runtime issues.
 
 ### Build from source and package
 
 Install these tools first:
 
 - Blood `0.0.20` (selected automatically by `toolchain: "0.0.20"` in `package.blood`)
-- Clang `16` or later and `lld`
-- `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled `x86_64-linux-musl` libc)
+- Clang `16` or later and `lld` (Xcode Command Line Tools on macOS)
+- On Linux: `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled `x86_64-linux-musl` libc)
 - `git` on `PATH` (for mutating commands, network commands, `ctrl+l` graph, `W` diff, and tests)
+- Optional: `gh` for GitHub login and PR badges, `cafe` for git.cafe login and PR badges, and an AI filter command for `ai.command`
 
 Build, verify, package, and run inside any Git repository:
 
@@ -93,7 +82,7 @@ cd bliggity
 ./dist/bliggity
 ```
 
-`scripts/build-packages.sh` writes `bliggity-0.1.0-linux-x86_64.tar.gz`, `bliggity_0.1.0-1_amd64.deb`, `bliggity-0.1.0-1.x86_64.rpm`, `bliggity-0.1.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. It uses `dpkg-deb`, `rpmbuild`, and `makepkg` when present, and falls back to pure-Python `.deb` and RPM v4 writers when `dpkg-deb` or `rpmbuild` are absent. Release assets on GitHub are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
+On Linux, `scripts/build-packages.sh` writes `bliggity-0.2.0-linux-x86_64.tar.gz`, `bliggity_0.2.0-1_amd64.deb`, `bliggity-0.2.0-1.x86_64.rpm`, `bliggity-0.2.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. GitHub release assets are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
 
 Press `?` inside the app for the searchable keybindings overlay. Press `@` for the command log, which starts at `0 git subprocesses spawned!`. Press `q` to quit.
 
@@ -101,53 +90,71 @@ Press `?` inside the app for the searchable keybindings overlay. Press `@` for t
 
 | Key | Action |
 | --- | --- |
-| `1` through `5` | Focus Status (with the rotating ASCII donut), Files, Branches, Commits, or Stash |
+| `1` through `5` | Focus Status (rotating ASCII donut), Files, Branches, Commits, or Stash |
 | `j` / `k` / arrows | Move selection or scroll |
 | `h` / `l` | Cycle side panels |
 | `tab` | Toggle focus between the side panel and Diff |
-| `z` / `\|` | Maximize Diff or open the side-by-side diff view with word highlights |
-| `space` | Stage file, checkout branch, or apply stash |
-| `a` / `c` / `A` / `d` | Stage all, open commit dialog (50 and 72 column counts), amend, or discard |
-| `enter` | Open the line and hunk staging view (`space` stages, `d` discards, `\` switches side, `J`/`K` jumps hunks) |
-| `/` / `` ` `` | Live file filter or toggle flat and tree view |
-| `i` / `g` / `t` / `ctrl+l` | Rebase plan preview, reset menu, revert, or commit graph viewer |
+| `z` / `\|` | Maximize Diff or open side-by-side diff with word highlights |
+| `space` | Stage/unstage, checkout branch/tag, apply stash, or open conflict menu |
+| `a` / `c` / `A` / `w` / `d` | Stage all, commit, amend (full message prefill), commit `--no-verify`, or discard |
+| `enter` | Line/hunk staging view, conflict block resolver, or preview |
+| `/` / `` ` `` | Live UTF-8 file filter or toggle flat/tree view |
+| `e` / `i` / `g` / `t` / `T` | Editor, interactive rebase plan, reset, revert, tag |
+| `m` / `ctrl+l` | Operation continue/abort menu or conflict menu / commit graph viewer |
+| `ctrl+z` / `ctrl+y` | Reflog undo picker / redo |
 | `f` / `p` / `P` | Fetch, pull, or push (offers `--force-with-lease` on rejection) |
-| `s` / `W` / `m` / `ctrl+z` / `ctrl+r` | Sort or stash menu, mark branch diff, conflict menu, undo, or recent repositories |
-| `y` / `@` / `?` / `R` / `q` | OSC 52 yank, command log, help, refresh through `bit`, or quit |
+| `L` / `o` | Login menu for GitHub or git.cafe / open branch PR in browser |
+| `y` / `@` / `?` / `R` / `q` | OSC 52 yank, command log, help, refresh via `bit`, quit |
 
-See [docs/keybindings.md](docs/keybindings.md) for the full table, including modal keys and mouse wheel scrolling.
+See [docs/keybindings.md](docs/keybindings.md) for the full table, including modals and mouse actions.
 
-## What works today and what is missing
+## Authentication
 
-`bliggity 0.1.0` handles daily Git inspection, staging, committing, branching, stashing, and diffing. Several parts of upstream `ziggity` are still missing:
+Press `L` when the repository has a GitHub (`github.com`, `*.ghe.com`) or git.cafe (`git.cafe`, `*.git.cafe`) remote:
 
-- The rebase plan (`i`) is preview-only. You can assign `pick`, `reword`, `edit`, `squash`, `fixup`, or `drop` to commits, but executing `git rebase -i` is not wired yet.
-- AI commit and pull request generation are not wired yet. `config.blood` parses `ai.command` and `ai.commit.*` only.
-- Custom keybinding remaps and `command.<key>` execution are not wired yet.
-- Background auto-fetch and a reflog undo picker are not implemented. `ctrl+z` runs `git reset --soft HEAD@{1}`, and `f` runs fetch manually.
-- Mouse click-to-focus and drag-to-copy are not implemented. Mouse wheel scrolling works in lists, staging, the graph viewer, and all menus and modals. `y` copies the active item via OSC 52.
-- Directory collapse in tree view is not wired yet. `` ` `` switches between flat and indented tree display.
-- Text input in modals and filters accepts printable ASCII bytes (`32` through `126`) only. Bracketed paste (`Event.Paste`) is not handled yet.
-- Index paths are decoded with `from_utf8_lossy` when passed to `git` commands, so non-UTF-8 filenames may fail.
-- Pull request status badges are not fetched on startup. `parse_pr_list_json` and `find_pr_for_branch` are unit-tested with `bh.parse_json`, and `load_pr_statuses` is not called automatically yet.
-- Only Linux `x86_64` has been tested.
+- **GitHub**: `gh auth login --web` plus `gh auth setup-git`.
+- **git.cafe**: `cafe auth login` plus `cafe auth http setup` (PR badges use `cafe api`).
+- **Personal access token**: masked input piped to `gh auth login --with-token` when `gh` is available, otherwise stored via `git credential approve` on stdin. Never written to `.git/config`, INI files, command logs, or argv.
 
-See [docs/features.md](docs/features.md) for the panel-by-panel status.
+See [docs/AUTH.md](docs/AUTH.md) for details and upstream references studied.
 
-## Go deeper
+## Configuration
 
-- [Architecture](docs/ARCHITECTURE.md) covers the module layout, `maria-rcks/bit` and `maria-rcks/bh` integration, the custom `pkg/tui` host loop, and the static musl build pipeline.
-- [Comparison with upstream ziggity](docs/comparison.md) compares speed, memory, architecture, and missing functionality.
-- [Features](docs/features.md) lists each panel and marks what works, what is partial, and what is missing.
-- [Keybindings](docs/keybindings.md) lists every active binding across panels, modals, and mouse wheel events.
-- [Configuration](docs/configuration.md) documents every INI setting that `src/config.blood` parses today.
-- [Benchmarks](docs/bench/README.md) explains how to reproduce the benchmark run with upstream `ziggity`'s script.
-- [Changelog](CHANGELOG.md) records release history in Keep a Changelog format.
-- [Contributing](CONTRIBUTING.md) explains local setup, `./scripts/verify.sh`, repository rules, and pull requests.
-- [Security](SECURITY.md) covers vulnerability reporting, config trust rules, and known gaps.
-- [Origins](ORIGINS.md) and [Third-party licenses](THIRD_PARTY_LICENSES.md) record exact upstream commits and license texts.
-- [Agent guide](AGENTS.md) maps the repository and lists enforced rules.
-- [Code of conduct](CODE_OF_CONDUCT.md) contains Contributor Covenant v2.1.
+`bliggity` reads INI from `BLIGGITY_CONFIG` (or `ZIGGITY_CONFIG`) and `<git_dir>/{ziggity,bliggity}.ini`, never `.ziggity.ini` in the working tree. See [docs/configuration.md](docs/configuration.md) for every setting, alias, key remap, custom command, editor preset, AI command, color, and staging split mode.
+
+## Benchmark and performance identity
+
+The [0.1.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`:
+
+| Metric | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
+| --- | ---: | ---: |
+| Binary size | 1.9 MiB (`1,982,704 B`) | 2.4 MiB (`2,464,360 B`) |
+| Dynamic libraries linked | 0 (static musl) | 0 (static) |
+| Process startup (median of 30) | 0.130 ms | 0.189 ms |
+| Git subprocesses to load repository | 0 | 20 |
+| Resident memory once settled | 3.14 MiB | 13.18 MiB |
+| Git subprocesses over 10 seconds idle | 0 | 38 |
+| Total CPU including git children over 10s idle | 0 ms | 195.1 ms |
+
+On the local Linux `x86_64` build, `bliggity 0.2.0` compiles to a static musl binary of `2,391,024 B` (`2.28 MiB`) with 0 dynamic libraries and `0.091 ms` to `0.159 ms` median `--version` startup (30 runs via Python `subprocess.run`). On the `bliggity` checkout, idle RSS is `3.46 MiB` with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`.
+
+Reproduce with [docs/bench/README.md](docs/bench/README.md).
+
+## Documentation index
+
+- [Architecture](docs/ARCHITECTURE.md): module layout, `maria-rcks/bit` and `maria-rcks/bh` integration, custom `pkg/tui` host loop, background worker, macOS notes, and static musl build pipeline.
+- [Comparison with upstream ziggity](docs/comparison.md): speed, memory, architecture, and remaining functionality.
+- [Features](docs/features.md): panel-by-panel status and remaining gaps.
+- [Keybindings](docs/keybindings.md): keyboard, modal, mouse, and remap bindings.
+- [Configuration](docs/configuration.md): INI settings and aliases.
+- [Authentication](docs/AUTH.md): GitHub and git.cafe login and PR badges.
+- [Benchmarks](docs/bench/README.md): benchmark reproduction steps and snapshot summary.
+- [Changelog](CHANGELOG.md): release history.
+- [Contributing](CONTRIBUTING.md): local setup, `./scripts/verify.sh`, rules, and pull request workflow.
+- [Security](SECURITY.md): vulnerability reporting, config trust rules, credentials, and known gaps.
+- [Origins](ORIGINS.md) and [Third-party licenses](THIRD_PARTY_LICENSES.md): exact upstream commits and license texts.
+- [Agent guide](AGENTS.md): repository map and enforced rules.
+- [Code of conduct](CODE_OF_CONDUCT.md): Contributor Covenant v2.1.
 
 ## Transparency and license
 

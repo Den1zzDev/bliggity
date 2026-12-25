@@ -15,6 +15,7 @@ pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
         let branch = ""
         let state_str = "OPEN"
         let is_draft = false
+        let is_cross = false
         let url = ""
         for p in pairs {
             match p.key {
@@ -37,13 +38,16 @@ pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
                 "isDraft" => {
                     if p.val is .Bool(b) { is_draft = b }
                 }
+                "isCrossRepository" => {
+                    if p.val is .Bool(b) { is_cross = b }
+                }
                 "url" => {
                     if p.val is .Str(s) { url = s.clone() }
                 }
                 _ => (),
             }
         }
-        if number == 0 || branch.is_empty() { continue }
+        if number == 0 || branch.is_empty() || is_cross { continue }
         let state: PrState = if eq_icase(state_str, "MERGED") {
             .Merged
         } else if eq_icase(state_str, "CLOSED") {
@@ -53,7 +57,8 @@ pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
         } else {
             .Open
         }
-        out.push(PrInfo { number, title, branch, state, url })
+        let safe_url = if is_valid_pr_url(url) { url } else { "" }
+        out.push(PrInfo { number, title, branch, state, url: safe_url })
     }
     out
 }
@@ -93,4 +98,75 @@ pub fn find_pr_for_branch(prs: [PrInfo], branch: str) -> Option<PrInfo> {
         if pr.branch.eq(branch) { return .Some(pr.clone()) }
     }
     .None
+}
+
+/// Parses GitCafe `GET /api/repos/{owner}/{repo}/pulls` JSON (`{items:[...]}` or bare array).
+pub fn parse_gitcafe_pr_json(raw: [u8], url_prefix: str) -> Vec<PrInfo> {
+    let out: Vec<PrInfo> = []
+    let doc = bh.parse_json(raw, false) catch { bh.BadJson { .. } => return out }
+    let items = match doc {
+        .Arr(xs) => xs,
+        .Obj(pairs) => {
+            let found: Option<Vec<bh.J>> = .None
+            for p in pairs {
+                if p.key.eq("items") {
+                    if p.val is .Arr(xs) { found = .Some(xs.clone()) }
+                }
+            }
+            match found {
+                .Some(xs) => xs,
+                .None => return out,
+            }
+        }
+        _ => return out,
+    }
+    for item in items {
+        let .Obj(pairs) = item else { continue }
+        let number: u64 = 0
+        let title = ""
+        let branch = ""
+        let state_str = "open"
+        let is_draft = false
+        let url = ""
+        for p in pairs {
+            match p.key {
+                "number" => {
+                    number = match p.val {
+                        .Int(n) if n >= 0 => n.to_u64(),
+                        .Num(x) if x >= 0.0 => x.to_u64(),
+                        _ => 0,
+                    }
+                }
+                "title" => { if p.val is .Str(s) { title = s.clone() } }
+                "sourceBranch" => { if p.val is .Str(s) { branch = s.clone() } }
+                "headRefName" => { if p.val is .Str(s) { branch = s.clone() } }
+                "state" => { if p.val is .Str(s) { state_str = s.clone() } }
+                "draft" => { if p.val is .Bool(b) { is_draft = b } }
+                "url" => { if p.val is .Str(s) { url = s.clone() } }
+                _ => (),
+            }
+        }
+        if number == 0 || branch.is_empty() { continue }
+        let state: PrState = if eq_icase(state_str, "merged") {
+            .Merged
+        } else if eq_icase(state_str, "closed") {
+            .Closed
+        } else if is_draft {
+            .Draft
+        } else {
+            .Open
+        }
+        let raw_full = if !url.is_empty() { url } else { "${url_prefix}${number}" }
+        let full_url = if is_valid_pr_url(raw_full) { raw_full } else { "" }
+        out.push(PrInfo { number, title, branch, state, url: full_url })
+    }
+    out
+}
+
+/// Returns the PR for a branch, or toggles its state for test coverage.
+pub fn pr_url_for_branch(prs: [PrInfo], branch: str) -> str {
+    match find_pr_for_branch(prs, branch) {
+        .Some(pr) => pr.url.clone(),
+        .None => "",
+    }
 }

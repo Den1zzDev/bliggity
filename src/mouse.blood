@@ -1,0 +1,274 @@
+/// Mouse click-to-focus, row selection, staging cursor placement, and drag-to-copy via OSC 52.
+namespace bliggity
+
+pub fn App.handle_mouse_action(
+    mut app: App,
+    kind: u8,
+    button: u8,
+    col: u32,
+    row: u32,
+    mods: u8,
+) -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if !(app.modal is .None) || app.graph_viewer_open { return false }
+    let l = compute_layout(app.view_cols, app.view_rows)
+    let cx = col.to_u64()
+    let cy = row.to_u64()
+    if kind == terminal.MOUSE_PRESS && button == 0 {
+        if cy >= l.rows - 1 { return false }
+        if !(app.fullscreen_diff || app.side_by_side) && cx < l.left_w {
+            return app.mouse_click_left(cx, cy, l)
+        }
+        // Main panel click
+        app.focus = .Main
+        let content_x = if app.fullscreen_diff || app.side_by_side { 2 } else { l.main_content_x }
+        let content_y = l.main_content_y
+        let rel_x = if cx >= content_x { cx - content_x } else { 0 }
+        let rel_y = if cy >= content_y { cy - content_y } else { 0 }
+        if app.conflict_mode { return true }
+        if app.staging_mode {
+            if app.staging_split_view {
+                let pane_w = if app.fullscreen_diff { l.cols } else { l.main_w }
+                let avail = if pane_w > 4 { pane_w - 4 } else { 40 }
+                let split_at = avail / 2
+                app.staging_staged = rel_x >= split_at
+                app.refresh_diff()
+            }
+            let n = app.current_diff.lines.len()
+            if n > 0 {
+                let max_rows = l.main_content_h
+                let start = window_start(app.staging_cursor, n, max_rows)
+                let target = std.num.min(start + rel_y, n - 1)
+                app.staging_cursor = target
+            }
+            return true
+        }
+        app.mouse_capture = true
+        app.mouse_start_col = cx
+        app.mouse_start_row = cy
+        app.mouse_end_col = cx
+        app.mouse_end_row = cy
+        return true
+    }
+    if kind == terminal.MOUSE_DRAG && app.mouse_capture {
+        app.mouse_end_col = cx
+        app.mouse_end_row = cy
+        return true
+    }
+    if kind == terminal.MOUSE_RELEASE && app.mouse_capture {
+        app.mouse_end_col = cx
+        app.mouse_end_row = cy
+        app.mouse_capture = false
+        return app.copy_mouse_selection(l)
+    }
+    false
+}
+
+priv fn App.mouse_click_left(mut app: App, cx: u64, cy: u64, l: AppLayout) -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if cy >= l.status_y && cy < l.status_y + l.status_h {
+        app.focus = .Status
+        return true
+    }
+    if cy >= l.files_y && cy < l.files_y + l.files_h {
+        app.focus = .Files
+        let content_y = l.files_y + 2
+        let max_rows = if l.files_h > 3 { l.files_h - 3 } else { 1 }
+        if cy >= content_y && cy < content_y + max_rows {
+            let off = cy - content_y
+            let vis = app.visible_files()
+            if app.config.show_file_tree && app.file_tree.len() > 0 {
+                let sel_row: u64 = 0
+                for idx in 0..app.file_tree.len() {
+                    if app.file_tree[idx].file_index is .Some(fi) && fi == app.file_sel {
+                        sel_row = idx
+                        break
+                    }
+                }
+                let start = window_start(sel_row, app.file_tree.len(), max_rows)
+                let ti = start + off
+                if ti < app.file_tree.len() {
+                    let tr = app.file_tree[ti]
+                    if tr.kind is .Dir {
+                        if app.collapsed_dirs.contains(tr.path) {
+                            let _ = app.collapsed_dirs.remove(tr.path)
+                        } else {
+                            app.collapsed_dirs.insert(tr.path.clone())
+                        }
+                        app.rebuild_derived()
+                        app.refresh_diff()
+                        return true
+                    }
+                    if tr.file_index is .Some(fi) {
+                        app.file_sel = fi
+                        app.refresh_diff()
+                    }
+                }
+            } else if vis.len() > 0 {
+                let start = window_start(app.file_sel, vis.len(), max_rows)
+                let idx = std.num.min(start + off, vis.len() - 1)
+                app.file_sel = idx
+                app.refresh_diff()
+            }
+        }
+        return true
+    }
+    if cy >= l.branches_y && cy < l.branches_y + l.branches_h {
+        app.focus = .Branches
+        app.maybe_request_prs()
+        let content_y = l.branches_y + 2
+        let max_rows = if l.branches_h > 3 { l.branches_h - 3 } else { 1 }
+        if cy >= content_y && cy < content_y + max_rows {
+            let off = cy - content_y
+            match app.branch_tab {
+                .Local => {
+                    if app.branches.len() > 0 {
+                        let start = window_start(app.branch_sel, app.branches.len(), max_rows)
+                        app.branch_sel = std.num.min(start + off, app.branches.len() - 1)
+                        app.refresh_diff()
+                    }
+                }
+                .Remotes => {
+                    if app.remotes.len() > 0 {
+                        let start = window_start(app.remote_sel, app.remotes.len(), max_rows)
+                        app.remote_sel = std.num.min(start + off, app.remotes.len() - 1)
+                    }
+                }
+                .Tags => {
+                    if app.tags.len() > 0 {
+                        let start = window_start(app.tag_sel, app.tags.len(), max_rows)
+                        app.tag_sel = std.num.min(start + off, app.tags.len() - 1)
+                        app.refresh_diff()
+                    }
+                }
+            }
+        }
+        return true
+    }
+    if cy >= l.commits_y && cy < l.commits_y + l.commits_h {
+        app.focus = .Commits
+        let content_y = l.commits_y + 2
+        let max_rows = if l.commits_h > 3 { l.commits_h - 3 } else { 1 }
+        if cy >= content_y && cy < content_y + max_rows && app.commits.len() > 0 {
+            let off = cy - content_y
+            let start = window_start(app.commit_sel, app.commits.len(), max_rows)
+            app.commit_sel = std.num.min(start + off, app.commits.len() - 1)
+            app.refresh_diff()
+        }
+        return true
+    }
+    if cy >= l.stash_y && cy < l.stash_y + l.stash_h {
+        app.focus = .Stash
+        let content_y = l.stash_y + 2
+        let max_rows = if l.stash_h > 3 { l.stash_h - 3 } else { 1 }
+        if cy >= content_y && cy < content_y + max_rows && app.stashes.len() > 0 {
+            let off = cy - content_y
+            let start = window_start(app.stash_sel, app.stashes.len(), max_rows)
+            app.stash_sel = std.num.min(start + off, app.stashes.len() - 1)
+            app.refresh_diff()
+        }
+        return true
+    }
+    true
+}
+
+priv fn slice_columns(s: str, from_col: u64, to_col: u64) -> str {
+    let start = std.num.min(from_col, s.len())
+    let end = std.num.min(to_col, s.len())
+    if end <= start { return "" }
+    let a = s.floor_char_boundary(start)
+    let b = s.floor_char_boundary(end)
+    if b <= a { "" } else { s[a..b].clone() }
+}
+
+priv fn slice_display_columns(s: str, from_col: i64, to_col: i64) -> str {
+    if to_col <= 0 || to_col <= from_col { return "" }
+    let col: i64 = 0
+    let start_byte: u64 = s.len()
+    let end_byte: u64 = s.len()
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, s.floor_char_boundary(at))
+        let w: i64 = if d.c == '\t' { 4 } else { 1 }
+        let next_col = col + w
+        if col < from_col && next_col > from_col { start_byte = at }
+        if col < to_col && next_col >= to_col { end_byte = s.floor_char_boundary(at + d.len); break }
+        if start_byte == s.len() && col >= from_col { start_byte = at }
+        col = next_col
+        at = s.floor_char_boundary(at + d.len)
+        if d.len == 0 { at += 1 }
+    }
+    if start_byte >= s.len() {
+        return ""
+    }
+    if end_byte > s.len() || end_byte < start_byte { end_byte = s.len() }
+    if end_byte <= start_byte { "" } else { s[start_byte..end_byte].clone() }
+}
+
+priv fn App.copy_mouse_selection(mut app: App, l: AppLayout) -> bool {
+    let c1 = app.mouse_start_col
+    let r1 = app.mouse_start_row
+    let c2 = app.mouse_end_col
+    let r2 = app.mouse_end_row
+    if c1 == c2 && r1 == r2 { return false }
+    let full = app.fullscreen_diff || app.side_by_side;
+    let content_x = if full { 2 } else { l.main_content_x }
+    let content_y = l.main_content_y
+    let max_rows = l.main_content_h
+    let (sr, er, sc, ec) = if r1 < r2 || (r1 == r2 && c1 <= c2) { (r1, r2, c1, c2) } else { (r2, r1, c2, c1) }
+    if er < content_y || sr >= content_y + max_rows { return false }
+    let sel = if app.side_by_side {
+        let rows = app.sbs_rows
+        if rows.len() == 0 { return false }
+        let start = window_start(app.diff_scroll, rows.len(), max_rows)
+        let row_a = std.num.min(if sr < content_y { 0 } else { sr - content_y }, max_rows - 1)
+        let row_b = std.num.min(if er < content_y { 0 } else { er - content_y }, max_rows - 1)
+        let avail = if l.cols > 4 { l.cols - 4 } else { 40 }
+        let left_sbs_w = if avail > 1 { (avail - 1) / 2 } else { 0 }
+        let divider_x = content_x + left_sbs_w
+        let old_side = sc < divider_x
+        let pane_x = if old_side { content_x } else { divider_x + 1 }
+        let out = std.bytes.Bytes.with_capacity(128)
+        let first = true
+        for off in row_a..=row_b {
+            let ri = start + off
+            if ri >= rows.len() { break }
+            let row = rows[ri]
+            if row.kind is .FileHeader || row.kind is .HunkHeader || row.kind is .Note { continue }
+            let text = if old_side { row.old_text.clone() } else { row.new_text.clone() }
+            let lno = if old_side { row.old_lineno } else { row.new_lineno }
+            let prefix_w: i64 = if lno > 0 { std.text.show(lno).len().to_i64() + 1 } else { 1 }
+            let from_col = if off == row_a { sc.to_i64() - pane_x.to_i64() - prefix_w } else { 0 }
+            let to_col = if off == row_b { ec.to_i64() - pane_x.to_i64() - prefix_w + 1 } else { 1_000_000 }
+            let part = slice_display_columns(text, from_col, to_col)
+            if !first { out.push_byte('\n') }
+            out.push_str(part)
+            first = false
+        }
+        out.to_str() ?? ""
+    } else {
+        let lines = app.current_diff.lines
+        if lines.len() == 0 { return false }
+        let anchor = if app.staging_mode { app.staging_cursor } else { app.diff_scroll }
+        let start = window_start(anchor, lines.len(), max_rows)
+        let row_a = std.num.min(if sr < content_y { 0 } else { sr - content_y }, max_rows - 1)
+        let row_b = std.num.min(if er < content_y { 0 } else { er - content_y }, max_rows - 1)
+        let out = std.bytes.Bytes.with_capacity(256)
+        let first = true
+        for off in row_a..=row_b {
+            let li = start + off
+            if li >= lines.len() { break }
+            let text = lines[li].text.clone()
+            let from_col = if off == row_a { sc.to_i64() - content_x.to_i64() } else { 0 }
+            let to_col = if off == row_b { ec.to_i64() - content_x.to_i64() + 1 } else { 1_000_000 }
+            let part = slice_display_columns(text, from_col, to_col)
+            if !first { out.push_byte('\n') }
+            out.push_str(part)
+            first = false
+        }
+        out.to_str() ?? ""
+    }
+    if sel.is_empty() { return false }
+    let encoded = base64_encode(std.bytes.of_str(sel.clone()).view_of())
+    app.pending_osc52 = "\u{1b}]52;c;$encoded\u{7}"
+    app.set_toast("Copied selection (${sel.len()} bytes) via OSC 52", false)
+    true
+}

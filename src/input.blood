@@ -1,0 +1,262 @@
+/// UTF-8 aware single-line and multiline text input helpers used by every modal and filter.
+namespace bliggity
+
+/// Clamps a byte cursor to a valid UTF-8 boundary inside `s`.
+pub fn clamp_cursor(s: str, cursor: u64) -> u64 {
+    let c = std.num.min(cursor, s.len())
+    s.floor_char_boundary(c)
+}
+
+/// True for BiDi embedding/override/isolate controls that can reorder rendered terminal text.
+pub fn is_bidi_control(code: u32) -> bool {
+    (code >= 0x202A && code <= 0x202E) || (code >= 0x2066 && code <= 0x2069)
+}
+
+/// True when `code` is a printable Unicode scalar typed as text (not a functional or control key).
+/// Excludes C0, DEL, C1 (including 8-bit CSI/OSC), surrogates, and BiDi override/isolate controls.
+pub fn is_text_scalar(code: u32) -> bool {
+    if code < 32 || (code >= 0x7F && code <= 0x9F) { return false }
+    if code >= 0xD800 && code <= 0xDFFF { return false }
+    if is_bidi_control(code) { return false }
+    code < 0x110000
+}
+
+/// Appends text at `cursor` and advances `cursor`.
+pub fn insert_at(mut s: str, mut cursor: u64, text: str) {
+    let c = clamp_cursor(s, cursor)
+    let tail = s[c..s.len()].clone()
+    let head = s[0..c].clone()
+    s = head
+    s.push(text)
+    s.push(tail)
+    cursor = c + text.len()
+}
+
+/// Inserts one Unicode scalar at `cursor` and advances it.
+pub fn insert_scalar_at(mut s: str, mut cursor: u64, code: u32) {
+    if !is_text_scalar(code) { return }
+    let one = std.text.from_scalar(code)
+    insert_at(mut s, mut cursor, one)
+}
+
+/// Sanitizes pasted text: keeps printable text and optional newlines/tabs, strips ESC and C0 controls.
+pub fn sanitize_paste(text: str, allow_newlines: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let at: u64 = 0
+    let prev_cr = false
+    while at < text.len() {
+        let d = std.text.decode_char(text, text.floor_char_boundary(at))
+        let c = d.c
+        if c == '\r' {
+            if allow_newlines { out.push_byte('\n') }
+            prev_cr = true
+        } else if c == '\n' {
+            if allow_newlines && !prev_cr { out.push_byte('\n') }
+            prev_cr = false
+        } else if c == '\t' {
+            if allow_newlines { out.push_byte('\t') } else { out.push_byte(' ') }
+            prev_cr = false
+        } else {
+            prev_cr = false
+            if is_text_scalar(c) {
+                let one = std.text.from_scalar(c)
+                out.push_str(one)
+            }
+        }
+        at = text.floor_char_boundary(at + d.len)
+        if d.len == 0 { at += 1 }
+    }
+    out.to_str() ?? ""
+}
+
+/// Deletes the Unicode scalar before `cursor`.
+pub fn backspace_at(mut s: str, mut cursor: u64) {
+    let c = clamp_cursor(s, cursor)
+    if c == 0 { cursor = 0; return }
+    let prev = std.text.char_start_before(s, c)
+    let tail = s[c..s.len()].clone()
+    let head = s[0..prev].clone()
+    s = head
+    s.push(tail)
+    cursor = prev
+}
+
+/// Deletes the Unicode scalar at `cursor`.
+pub fn delete_at(mut s: str, mut cursor: u64) {
+    let c = clamp_cursor(s, cursor)
+    if c >= s.len() { return }
+    let d = std.text.decode_char(s, c)
+    let next = c + d.len
+    let tail = s[next..s.len()].clone()
+    let head = s[0..c].clone()
+    s = head
+    s.push(tail)
+    cursor = c
+}
+
+/// Moves `cursor` one Unicode scalar left.
+pub fn cursor_left(s: str, cursor: u64) -> u64 {
+    let c = clamp_cursor(s, cursor)
+    if c == 0 { 0 } else { std.text.char_start_before(s, c) }
+}
+
+/// Moves `cursor` one Unicode scalar right.
+pub fn cursor_right(s: str, cursor: u64) -> u64 {
+    let c = clamp_cursor(s, cursor)
+    if c >= s.len() { return c }
+    let d = std.text.decode_char(s, c)
+    c + d.len
+}
+
+/// Moves `cursor` to the start of the current line.
+pub fn cursor_home(s: str, cursor: u64) -> u64 {
+    let c = clamp_cursor(s, cursor)
+    if c == 0 { return 0 }
+    let before = s[0..c].clone()
+    let nl = before.rfind("\n") catch { std.NotFound { .. } => return 0 }
+    nl + 1
+}
+
+/// Moves `cursor` to the end of the current line.
+pub fn cursor_end(s: str, cursor: u64) -> u64 {
+    let c = clamp_cursor(s, cursor)
+    let nl = s[c..s.len()].clone().find("\n") catch { std.NotFound { .. } => return s.len() }
+    c + nl
+}
+
+/// Deletes from the start of the current line up to `cursor`.
+pub fn kill_to_line_start(mut s: str, mut cursor: u64) {
+    let home = cursor_home(s, cursor)
+    if home == cursor { return }
+    let tail = s[cursor..s.len()].clone()
+    let head = s[0..home].clone()
+    s = head
+    s.push(tail)
+    cursor = home
+}
+
+/// Deletes the word before `cursor` (whitespace-delimited).
+pub fn kill_word_back(mut s: str, mut cursor: u64) {
+    let c = clamp_cursor(s, cursor)
+    let at = c
+    while at > 0 {
+        let prev = if at == 0 { 0 } else { std.text.char_start_before(s, at) }
+        let b = s[prev..at]
+        if b.trim().is_empty() { at = prev } else { break }
+    }
+    while at > 0 {
+        let prev = std.text.char_start_before(s, at)
+        let b = s[prev..at]
+        if b.trim().is_empty() { break }
+        at = prev
+    }
+    if at == c { return }
+    let tail = s[c..s.len()].clone()
+    let head = s[0..at].clone()
+    s = head
+    s.push(tail)
+    cursor = at
+}
+
+/// Removes the last Unicode scalar (legacy helper).
+pub fn pop_last_scalar(mut s: str) {
+    let cur = s.len()
+    backspace_at(mut s, mut cur)
+}
+
+/// Splits a full commit message into summary and trimmed body.
+pub fn split_commit_message(msg: str) -> (str, str) {
+    let clean = msg.trim().clone()
+    if clean.is_empty() { return ("", "") }
+    let nl = clean.find("\n") catch { std.NotFound { .. } => return (clean.clone(), "") }
+    let summary = clean[0..nl].trim().clone()
+    let body = clean[nl + 1..clean.len()].trim().clone()
+    (summary, body)
+}
+
+/// Joins summary and body back into a Git commit message.
+pub fn join_commit_message(summary: str, body: str) -> str {
+    let s = summary.trim().clone()
+    let b = body.trim().clone()
+    if b.is_empty() { return s }
+    if s.is_empty() { return b }
+    let out = s
+    out.push("\n\n")
+    out.push(b)
+    out
+}
+
+/// Returns display lines with the cursor marker and the 0-based line index of the cursor.
+pub fn marked_lines_with_cursor(s: str, cursor: u64) -> (Vec<str>, u64) {
+    let c = clamp_cursor(s, cursor)
+    let prefix = s[0..c].clone()
+    let line_nl = prefix.split("\n")
+    let line_idx = if line_nl.len() > 0 { line_nl.len() - 1 } else { 0 }
+    let marked = with_cursor_marker(s, c)
+    (marked.split("\n"), line_idx)
+}
+
+/// Returns the display text with an insertion marker at `cursor`.
+pub fn with_cursor_marker(s: str, cursor: u64) -> str {
+    let c = clamp_cursor(s, cursor)
+    if c == 0 {
+        let out = "_"
+        out.push(s[0..s.len()].clone())
+        return out
+    }
+    if c >= s.len() {
+        let out = s.clone()
+        out.push("_")
+        return out
+    }
+    let out = s[0..c].clone()
+    out.push("│")
+    out.push(s[c..s.len()].clone())
+    out
+}
+
+/// Applies a decoded key to a text buffer and cursor. Returns true when the key was consumed.
+/// ENTER/TAB and ctrl combos other than ctrl+u/ctrl+w return false so callers can submit/switch.
+pub fn edit_text_key(mut s: str, mut cursor: u64, code: u32, mods: u8, allow_newlines: bool) -> bool {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if code == terminal.KEY_BACKSPACE || (ctrl && (code == 'h' || code == 'H')) {
+        backspace_at(mut s, mut cursor)
+        return true
+    }
+    if code == terminal.KEY_DELETE {
+        delete_at(mut s, mut cursor)
+        return true
+    }
+    if code == terminal.KEY_LEFT { cursor = cursor_left(s, cursor); return true }
+    if code == terminal.KEY_RIGHT { cursor = cursor_right(s, cursor); return true }
+    if code == terminal.KEY_HOME { cursor = cursor_home(s, cursor); return true }
+    if code == terminal.KEY_END { cursor = cursor_end(s, cursor); return true }
+    if ctrl && (code == 'u' || code == 'U') {
+        kill_to_line_start(mut s, mut cursor)
+        return true
+    }
+    if ctrl && (code == 'w' || code == 'W') {
+        kill_word_back(mut s, mut cursor)
+        return true
+    }
+    if ctrl && (code == 'a' || code == 'A') {
+        cursor = cursor_home(s, cursor)
+        return true
+    }
+    if ctrl && (code == 'e' || code == 'E') {
+        cursor = cursor_end(s, cursor)
+        return true
+    }
+    if code == terminal.KEY_ENTER {
+        if allow_newlines {
+            insert_at(mut s, mut cursor, "\n")
+            return true
+        }
+        return false
+    }
+    if !ctrl && is_text_scalar(code) {
+        insert_scalar_at(mut s, mut cursor, code)
+        return true
+    }
+    false
+}

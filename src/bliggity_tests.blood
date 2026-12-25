@@ -166,14 +166,15 @@ test "graphlanes marks HEAD hollow and collapses merges" {
 test "prstatus parses JSON via maria-rcks/bh" {
     let raw: str = """
 [
-  {"number": 42, "title": "Fast TUI", "headRefName": "feat/tui", "state": "OPEN", "isDraft": false, "url": "https://example/42"},
-  {"number": 43, "title": "WIP", "headRefName": "wip/test", "state": "OPEN", "isDraft": true, "url": "https://example/43"},
-  {"number": 44, "title": "Shipped", "headRefName": "done", "state": "MERGED", "isDraft": false, "url": "https://example/44"}
+  {"number": 42, "title": "Fast TUI", "headRefName": "feat/tui", "state": "OPEN", "isDraft": false, "url": "https://github.com/o/r/pull/42"},
+  {"number": 43, "title": "WIP", "headRefName": "wip/test", "state": "OPEN", "isDraft": true, "url": "https://github.com/o/r/pull/43"},
+  {"number": 44, "title": "Shipped", "headRefName": "done", "state": "MERGED", "isDraft": false, "url": "https://github.com/o/r/pull/44"}
 ]
 """
     let prs = parse_pr_list_json(raw)
     assert prs.len() == 3
     assert prs[0].number == 42
+    assert prs[0].url == "https://github.com/o/r/pull/42"
     assert prs[0].state is .Open
     assert prs[1].state is .Draft
     assert prs[2].state is .Merged
@@ -296,6 +297,7 @@ test "apply_patch_bytes handles untracked, CRLF, and linked worktrees" {
         std.tasks.PoolTasks,
         lib.ReadSys,
         lib.StatSys,
+        DarwinExeSys,
     } {
         let tmp = std.r#test.TempDir.with_prefix("bliggity-patch-")?
         defer {
@@ -385,5 +387,616 @@ test "apply_patch_bytes handles untracked, CRLF, and linked worktrees" {
         assert app.confirm_flag
         assert app.confirm_target == "keep_me.txt"
         assert std.sys.Fs.exists("$dir/keep_me.txt")?
+    }
+}
+
+test "utf8 input, paste, conflict parsing and keymap helpers" {
+    let s = ""
+    let cur: u64 = 0
+    insert_at(mut s, mut cur, "héllo")
+    assert s == "héllo"
+    assert cur == 6
+    let left = cursor_left(s, cur)
+    assert left == 5
+    backspace_at(mut s, mut left)
+    assert s == "hélo"
+    assert join_commit_message("feat: x", "body\n") == "feat: x\n\nbody"
+    let (sum, body) = split_commit_message("feat: x\n\nbody line\nTrailer: y")
+    assert sum == "feat: x"
+    assert body.contains("Trailer: y")
+    assert sanitize_paste("a\u{1b}[31mb\r\nc", true) == "a[31mb\nc"
+    assert sanitize_paste("a\nb", false) == "ab"
+    let (lines, li) = marked_lines_with_cursor("one\ntwo", 4)
+    assert lines.len() == 2
+    assert li == 1
+
+    let conflict = "<<<<<<< HEAD\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> branch\nkeep\n"
+    let blocks = parse_conflicts(conflict)
+    assert blocks.len() == 1
+    assert blocks[0].has_base
+    assert blocks[0].ours.len() == 1 && blocks[0].theirs.len() == 1
+    let .Some(ours) = resolve_conflict_text(conflict, 0, .Ours) else { fail std.NotFound {} }
+    assert ours == "ours\nkeep\n"
+    let .Some(both) = resolve_conflict_text(conflict, 0, .Both) else { fail std.NotFound {} }
+    assert both == "ours\ntheirs\nkeep\n"
+    assert !has_conflict_markers(both)
+
+    let cfg = Config.default()
+    cfg.apply_ini("""
+staging_split = on
+auto_fetch_ms = 2500
+pr_status = false
+prepare_commit_msg_hook = false
+editor_command = "code --wait {{filename}}"
+ai.pr.instructions = ./pr.md
+key.quit = Q
+key.push = ctrl+p
+command.ctrl+t = git status --short
+""")
+    assert cfg.staging_split is .On
+    assert cfg.auto_fetch_ms == 2500
+    assert !cfg.pr_status
+    assert !cfg.prepare_commit_msg_hook
+    assert cfg.editor_command.contains("{{filename}}")
+    assert cfg.ai_pr_instructions == "./pr.md"
+    assert action_matches(cfg, "quit", "q", 'Q', 0)
+    assert !action_matches(cfg, "quit", "q", 'q', 0)
+    assert action_matches(cfg, "push", "P", 'p', terminal.MOD_CTRL)
+    let .Some(cc) = custom_command_for(cfg, 't', terminal.MOD_CTRL) else { fail std.NotFound {} }
+    assert cc.command == "git status --short"
+}
+
+test "forge detection and git.cafe PR JSON parsing" {
+    let .Some(gh) = parse_forge_remote("git@github.com:owner/repo.git") else { fail std.NotFound {} }
+    assert gh.kind == FORGE_GITHUB && gh.host == "github.com" && gh.owner == "owner" && gh.repo == "repo"
+    let .Some(cafe) = parse_forge_remote("https://git.cafe/team/project") else { fail std.NotFound {} }
+    assert cafe.kind == FORGE_GITCAFE && cafe.host == "git.cafe" && cafe.cli == "cafe"
+    let .Some(cafe_ssh) = parse_forge_remote("ssh://git@git.cafe/team/project.git") else { fail std.NotFound {} }
+    assert cafe_ssh.kind == FORGE_GITCAFE && cafe_ssh.repo == "project"
+    assert parse_forge_remote("https://example.com/a/b") is .None
+    assert parse_forge_remote("https://github.evil.example/org/repo.git") is .None
+    assert parse_forge_remote("https://github.com\nhost=evil.example/org/repo") is .None
+    assert parse_forge_remote("https://github.com/org/repo?x=1") is .None
+    assert parse_forge_remote("https://github.com/../repo") is .None
+    assert parse_forge_remote("https://acme.ghe.com/org/repo.git") is .Some(ghe) && ghe.host == "acme.ghe.com"
+    assert parse_forge_remote("https://staging.git.cafe/team/project") is .Some(sgc) && sgc.host == "staging.git.cafe"
+
+    assert is_valid_pr_url("https://github.com/org/repo/pull/1")
+    assert is_valid_pr_url("https://git.cafe/team/project/pulls/12")
+    assert !is_valid_pr_url("file:///etc/passwd")
+    assert !is_valid_pr_url("ssh://github.com/org/repo")
+    assert !is_valid_pr_url("--help")
+    assert !is_valid_pr_url("https://user@github.com/org/repo/pull/1")
+    assert !is_valid_pr_url("https://github.com/org/repo\nX-Inject: 1")
+    assert percent_encode_path("feat/a?b#c d") == "feat/a%3Fb%23c%20d"
+
+    let bad_prs_json: str = """
+[{"number":1,"title":"t","headRefName":"b","state":"OPEN","isDraft":false,"isCrossRepository":false,"url":"file:///etc/passwd"}]
+"""
+    let bad_prs = parse_pr_list_json(std.bytes.of_str(bad_prs_json))
+    assert bad_prs.len() == 1 && bad_prs[0].url.is_empty()
+
+    let raw: str = """
+{"items":[
+  {"number": 12, "title": "Stacked PR", "sourceBranch": "feat/stack", "state": "open", "draft": false},
+  {"number": 13, "title": "Draft work", "sourceBranch": "feat/wip", "state": "open", "draft": true, "url": "https://git.cafe/team/project/pulls/13"},
+  {"number": 14, "title": "Old", "sourceBranch": "old", "state": "closed", "draft": false}
+]}
+"""
+    let prs = parse_gitcafe_pr_json(std.bytes.of_str(raw), "https://git.cafe/team/project/pulls/")
+    assert prs.len() == 3
+    assert prs[0].state is .Open && prs[0].url == "https://git.cafe/team/project/pulls/12"
+    assert prs[1].state is .Draft && prs[2].state is .Closed
+    let remotes: Vec<Remote> = [
+        Remote { name: "upstream", fetch_url: "https://example.com/a/b" },
+        Remote { name: "origin", fetch_url: "https://git.cafe/team/project.git" },
+    ]
+    assert detect_forge(remotes) is .Some(f) && f.kind == FORGE_GITCAFE
+    provide { std.sys.SystemEnv } {
+        let spec = resolve_editor(Config { editor_command: "myed +{{line}} {{filename}}" })
+        assert spec.template == "myed +{{line}} {{filename}}"
+        let filled = fill_editor_template(spec.template, "a b.txt", 42)
+        assert filled.contains("+42") && filled.contains("'a b.txt'")
+    }
+}
+
+test "headless views for new modals, conflict resolver and staging split" {
+    let app = App.empty_for_test()
+    app.files.push(FileStatus { path: "a.txt", index_code: 'M', worktree_code: 'M', has_staged: true, has_unstaged: true })
+    app.focus = .Files
+    app.staging_mode = true
+    app.staging_split_view = true
+    app.staging_staged = false
+    app.current_diff = diff_bytes_in_process("a.txt", b"old\n", b"new\n", 3)
+    app.staging_other_diff = diff_bytes_in_process("a.txt", b"old\n", b"staged\n", 3)
+    let ta = tui.TestApp.new<AppMsg>(120, 34)
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Staging [SPLIT]")
+    assert ta.contains("UNSTAGED")
+    assert ta.contains("STAGED")
+
+    app.staging_mode = false
+    app.staging_split_view = false
+    app.conflict_mode = true
+    app.conflict_file = "a.txt"
+    app.conflict_blocks = parse_conflicts("<<<<<<< HEAD\nmine\n=======\ntheirs\n>>>>>>> other\n")
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Conflict Resolver")
+    assert ta.contains("--- ours ---")
+    assert ta.contains("--- theirs ---")
+
+    app.conflict_mode = false
+    app.modal = .OperationMenu
+    app.summary.state = .Merging
+    app.operation_items = ["Continue merge", "Abort merge"]
+    app.operation_kinds = [1, 2]
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Operation (MERGING)")
+
+    app.modal = .UndoPicker
+    app.undo_entries.push(ReflogEntry { index: 0, old_oid: "1111111", new_oid: "2222222", selector: "HEAD@{0}", message: "commit: x" })
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Undo via HEAD reflog")
+    assert ta.contains("commit: x")
+
+    app.modal = .AuthMenu
+    app.auth_kind = FORGE_GITCAFE
+    app.auth_host = "git.cafe"
+    app.auth_owner = "team"
+    app.auth_repo = "project"
+    app.auth_cli = "cafe"
+    app.auth_menu_items = ["Sign in with cafe", "Paste token"]
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Login: git.cafe")
+    assert ta.contains("Paste token")
+
+    app.modal = .AuthToken
+    app.input_text = "gct_secret"
+    app.input_cursor = app.input_text.len()
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert !ta.contains("gct_secret")
+    assert ta.contains("Personal access token")
+
+    app.modal = .CommandOutput
+    app.modal_title = "git status"
+    app.modal_output = "clean\n"
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("git status")
+
+    app.modal = .AddRemote
+    app.input_text = "origin"
+    app.input_text2 = "https://example.com/a/b.git"
+    let _ = ta.draw { v => draw_app(app, mut v) }
+    assert ta.contains("Add Remote")
+    assert ta.contains("URL:")
+}
+
+test "mouse click focus, row selection, and drag copy" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let app = App.empty_for_test()
+        app.view_cols = 120
+        app.view_rows = 34
+        app.files.push(FileStatus { path: "one.txt", worktree_code: 'M', has_unstaged: true })
+        app.files.push(FileStatus { path: "two.txt", worktree_code: 'M', has_unstaged: true })
+        app.focus = .Status
+        app.rebuild_derived()
+        let l = compute_layout(120, 34)
+        assert l.files_y == 3 && l.files_h >= 4
+        let ev1 = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: 2, row: l.files_y.to_u32() + 3, mods: 0 }
+        assert app.handle_event(ev1)
+        assert app.focus is .Files
+        assert app.file_sel == 1
+        app.current_diff = diff_bytes_in_process("x.txt", b"alpha line\nbeta line\n", b"ALPHA line\nbeta line\n", 3)
+        let evp = terminal.Event.Mouse { kind: terminal.MOUSE_PRESS, button: 0, col: l.main_content_x.to_u32() + 1, row: 2, mods: 0 }
+        let _ = app.handle_event(evp)
+        assert app.focus is .Main && app.mouse_capture
+        let evd = terminal.Event.Mouse { kind: terminal.MOUSE_DRAG, button: 0, col: l.main_content_x.to_u32() + 10, row: 3, mods: 0 }
+        let _ = app.handle_event(evd)
+        let evr = terminal.Event.Mouse { kind: terminal.MOUSE_RELEASE, button: 0, col: l.main_content_x.to_u32() + 12, row: 5, mods: 0 }
+        let _ = app.handle_event(evr)
+        assert !app.mouse_capture
+        assert app.pending_osc52.starts_with("\u{1b}]52;c;")
+        assert app.toast.contains("Copied selection")
+    }
+}
+
+test "finish PR job populates badges" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let app = App.empty_for_test()
+        app.branches.push(Branch { name: "feat/login", current: true })
+        let raw: str = "[{\"number\":9,\"title\":\"Login\",\"headRefName\":\"feat/login\",\"state\":\"OPEN\",\"isDraft\":false,\"isCrossRepository\":false,\"url\":\"https://github.com/o/r/pull/9\"}]"
+        let res = BgResult {
+            id: 1,
+            kind: BG_PR_GITHUB,
+            exit_code: 0,
+            stdout: raw,
+            label: "gh pr list",
+        }
+        app.finish_bg_job(res)
+        assert app.prs.len() == 1
+        assert find_pr_for_branch(app.prs, "feat/login") is .Some(p) && p.number == 9
+    }
+}
+
+test "queue non-blocking jobs and run them synchronously when bg disabled" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let app = App.empty_for_test()
+        app.bg_enabled = true
+        app.job_counter += 1
+        let job = BgJob { id: 1, kind: BG_FETCH, program: "git", args: ["--version"], cwd: "/tmp", label: "git --version" }
+        app.dispatch_job(move job)
+        assert app.pending_jobs.len() == 1
+        assert app.busy_label.contains("queued")
+        assert app.command_log.len() == 0
+        let queued = app.pending_jobs.remove(0) catch { std.NotFound { .. } => BgJob {} }
+        let res = run_bg_job_blocking(queued)
+        assert res.exit_code == 0 && res.stdout.contains("git version")
+        app.bg_enabled = false
+        let job2 = BgJob { id: 2, kind: BG_FETCH, program: "git", args: ["--version"], cwd: "/tmp", label: "git --version" }
+        app.dispatch_job(move job2)
+        assert app.command_log.len() == 1
+    }
+}
+
+test "raw non-utf8 path staging and restore mutations" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-raw-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        let raw_arr: [u8; 9] = [114, 97, 119, 95, 255, 46, 116, 120, 116]
+        let raw: Vec<u8> = []
+        for b in raw_arr { raw.push(b) }
+        let full = std.bytes.Bytes.with_capacity(dir.len + 1 + raw.len())
+        full.push_str(dir)
+        full.push_byte('/')
+        full.push_bytes(raw.view_of())
+        let fd = std.os.open_bytes(full.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420)?
+        let w1 = try { fd.pwrite(b"hello\n", 0)? == 6 } catch { std.os.Errno { .. } => false }
+        let _ = try { std.os.close(fd)?; true } catch { std.os.Errno { .. } => false }
+        assert w1
+        let display = std.text.from_utf8_lossy(raw.view_of())
+        let (arc, _, aerr) = run_git_path(dir, "$dir/.git", ["add"], display.clone(), raw.clone(), mut log)
+        if arc != 0 { dbg(aerr) }
+        assert arc == 0
+        let (crc, _, _) = run_git(dir, ["commit", "-m", "raw path"], mut log)
+        assert crc == 0
+        let fd2 = std.os.open_bytes(full.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420)?
+        let w2 = try { fd2.pwrite(b"hello\nchanged\n", 0)? > 0 } catch { std.os.Errno { .. } => false }
+        let _ = try { std.os.close(fd2)?; true } catch { std.os.Errno { .. } => false }
+        assert w2
+
+        let (rrc, _, rerr) = run_git_path(dir, "$dir/.git", ["restore", "--worktree"], display.clone(), raw, mut log)
+        if rrc != 0 { dbg(rerr) }
+        assert rrc == 0
+        let (src, sout, _) = run_git(dir, ["status", "--porcelain"], mut log)
+        assert src == 0 && sout.trim().is_empty()
+    }
+}
+
+test "amend prefill full message, prepare-commit-msg hook, undo picker, and redo" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+        DarwinExeSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-amend-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$dir/a.txt", "one\n")?
+        let _ = run_git(dir, ["add", "--", "a.txt"], mut log)
+        let _ = run_git(dir, ["commit", "-m", "feat: base", "-m", "Body line", "-m", "Trailer: yes"], mut log)
+        std.sys.write_text("$dir/b.txt", "two\n")?
+        let _ = run_git(dir, ["add", "--", "b.txt"], mut log)
+
+        let hook = "$dir/.git/hooks/prepare-commit-msg"
+        let script = "#!/bin/sh\ngrep -q HOOKED \"$$1\" || printf '\\nHOOKED\\n' >> \"$$1\"\n"
+        let hfd = std.os.Libc.open(hook, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 493)?
+        let hw = try { std.os.Libc.write(hfd, script)?; true } catch { std.os.Errno { .. } => false }
+        std.os.close_quiet(std.os.from_raw(hfd))
+        assert hw
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(dir)
+        defer { if !prev.is_empty() { let _ = change_dir(prev) } }
+
+        let app = App.open()?
+        let before_oid = app.summary.head_oid.clone()
+        app.focus = .Files
+        app.handle_key('A', 0)
+        assert app.modal is .Commit
+        assert app.commit_amend
+        assert app.commit_summary == "feat: base"
+        assert app.commit_body.contains("Body line")
+        assert app.commit_body.contains("Trailer: yes")
+        assert app.commit_body.contains("HOOKED")
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.command_log.len() >= 1
+        let amended_oid = app.summary.head_oid.clone()
+        assert !amended_oid.eq(before_oid)
+        let msg = load_commit_message_in_process(amended_oid.clone())
+        assert msg.contains("Body line") && msg.contains("Trailer: yes")
+        assert msg.count("HOOKED") == 1
+
+        app.focus = .Commits
+        app.handle_key('z', terminal.MOD_CTRL)
+        assert app.modal is .UndoPicker
+        assert app.undo_entries.len() >= 1
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.modal is .ConfirmUndo
+        app.handle_key('y', 0)
+        assert app.summary.head_oid == before_oid
+        app.handle_key('y', terminal.MOD_CTRL)
+        assert app.summary.head_oid == amended_oid
+    }
+}
+
+test "merge conflict abort via operation menu" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+        DarwinExeSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-conflict-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$dir/a.txt", "base\n")?
+        let _ = run_git(dir, ["add", "--", "a.txt"], mut log)
+        let _ = run_git(dir, ["commit", "-m", "base"], mut log)
+        let _ = run_git(dir, ["checkout", "-b", "side"], mut log)
+        std.sys.write_text("$dir/a.txt", "theirs\n")?
+        let _ = run_git(dir, ["commit", "-am", "side"], mut log)
+        let _ = run_git(dir, ["checkout", "main"], mut log)
+        std.sys.write_text("$dir/a.txt", "ours\n")?
+        let _ = run_git(dir, ["commit", "-am", "main"], mut log)
+        let (mrc, _, _) = run_git(dir, ["merge", "side"], mut log)
+        assert mrc != 0
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(dir)
+        defer { if !prev.is_empty() { let _ = change_dir(prev) } }
+        let app = App.open()?
+        assert app.summary.state is .Merging
+        assert app.summary.conflict_count == 1
+        assert app.files.len() == 1 && app.files[0].conflict
+        // Per-block resolver parses the conflict markers on open.
+        app.focus = .Files
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.conflict_mode && app.conflict_blocks.len() == 1
+        app.handle_key(terminal.KEY_ESCAPE, 0)
+        assert !app.conflict_mode
+        app.handle_key('m', 0)
+        assert app.modal is .OperationMenu
+        assert app.operation_items.len() == 2
+        app.modal_cursor = 1
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.summary.state is .Clean
+        assert app.summary.conflict_count == 0
+    }
+}
+
+test "interactive rebase plan executes reword and drop end to end" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.os.Libc,
+        std.tasks.PoolTasks,
+        lib.ReadSys,
+        lib.StatSys,
+        DarwinExeSys,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-rebase-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let dir = tmp.path()
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$dir/f", "one\n")?
+        let _ = run_git(dir, ["add", "f"], mut log)
+        let _ = run_git(dir, ["commit", "-m", "one"], mut log)
+        std.sys.write_text("$dir/f", "two\n")?
+        let _ = run_git(dir, ["commit", "-am", "two"], mut log)
+        std.sys.write_text("$dir/f", "three\n")?
+        let _ = run_git(dir, ["commit", "-am", "three"], mut log)
+
+        let helper_script = "#!/bin/sh\nif [ \"$$1\" = \"--sequence-editor\" ]; then cp \"$$2\" \"$$3\"; exit 0; fi\nif [ \"$$1\" = \"--rebase-editor\" ]; then gd=\"$$2\"; nonce=\"$$3\"; msg=\"$$4\"; line=$(tail -1 \"$$gd/rebase-merge/done\"); verb=$(echo \"$$line\" | cut -d' ' -f1); hash=$(echo \"$$line\" | cut -d' ' -f2); if [ \"$$verb\" = \"reword\" ] && [ -f \"$$gd/.bliggity_reword_$${nonce}_$${hash}.tmp\" ]; then cp \"$$gd/.bliggity_reword_$${nonce}_$${hash}.tmp\" \"$$msg\"; rm -f \"$$gd/.bliggity_reword_$${nonce}_$${hash}.tmp\"; fi; exit 0; fi\nexit 1\n"
+        let helper = "$dir/fake-bliggity"
+        let hfd = std.os.Libc.open(helper, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 493)?
+        let hw = try { std.os.Libc.write(hfd, helper_script)?; true } catch { std.os.Errno { .. } => false }
+        std.os.close_quiet(std.os.from_raw(hfd))
+        assert hw
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(dir)
+        defer { if !prev.is_empty() { let _ = change_dir(prev) } }
+        let app = App.open()?
+        app.exe_path = helper
+        app.focus = .Commits
+        app.commit_sel = 1
+        app.handle_key('i', 0)
+        assert app.modal is .RebasePlan
+        assert app.rebase_items.len() == 2
+        app.rebase_items[1].action = .Reword
+        app.rebase_items[1].message = "THREE NEW\n\nbody text"
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.modal is .None
+        let msg_after = load_commit_message_in_process(app.summary.head_oid.clone())
+        assert msg_after.contains("THREE NEW") && msg_after.contains("body text")
+        assert app.commits.len() == 3
+        assert app.commits[0].subject == "THREE NEW"
+        assert app.commits[1].subject == "two"
+
+        // Drop the newest commit with a plan against its parent.
+        app.commit_sel = 1
+        app.handle_key('i', 0)
+        assert app.modal is .RebasePlan
+        app.rebase_items[1].action = .Drop
+        app.handle_key(terminal.KEY_ENTER, 0)
+        assert app.modal is .None
+        assert app.commits.len() == 2
+        assert app.commits[0].subject == "two"
+    }
+}
+
+test "security guards block unsafe hosts, tokens, refs, controls, and symlinks" {
+    assert is_valid_host("github.com")
+    assert is_valid_host("org.ghe.com")
+    assert is_valid_host("git.cafe")
+    assert is_valid_host("staging.git.cafe")
+    assert !is_valid_host(".ghe.com")
+    assert !is_valid_host(".git.cafe")
+    assert !is_valid_host("evil.example")
+    assert !is_valid_host("github.evil.example")
+    assert !is_valid_host("-evil.com")
+    assert !is_valid_host("github.com\nhost=evil.com")
+    assert !is_valid_host("localhost")
+    assert is_valid_pr_url("https://github.com/o/r/pull/1")
+    assert is_valid_pr_url("https://staging.git.cafe/o/r/pulls/1")
+    assert !is_valid_pr_url("https://evil.example/phish")
+    assert !is_valid_pr_url("http://github.com/o/r/pull/1")
+    assert !is_valid_pr_url("https://github.com:999999/o/r/pull/1")
+    assert !is_valid_pr_url("https://user@github.com/o/r/pull/1")
+    assert is_valid_slug("owner_1.2-rc")
+    assert !is_valid_slug("..")
+    assert !is_valid_slug("-bad")
+    assert !is_valid_slug("repo?limit=1")
+    assert is_safe_ref_arg("main")
+    assert !is_safe_ref_arg("--upload-pack=sh")
+    assert !is_safe_ref_arg("main\nother")
+    assert is_hex_oid("abcdef0123456789")
+    assert !is_hex_oid("../escape")
+    assert is_digits_only("12345")
+    assert !is_digits_only("12/34")
+    assert is_safe_repo_rel_path("src/app.blood")
+    assert !is_safe_repo_rel_path("/etc/passwd")
+    assert !is_safe_repo_rel_path("../secret")
+    assert !is_safe_repo_rel_path(".git/config")
+    assert !is_safe_repo_rel_path("a\\b")
+
+    assert !is_text_scalar(0x1B)
+    assert !is_text_scalar(0x7F)
+    assert !is_text_scalar(0x9B)
+    assert !is_text_scalar(0x202E)
+    assert !is_text_scalar(0x2066)
+    assert is_text_scalar(0x1F600)
+    let pasted = sanitize_paste("a\u{9b}31m\u{202e}b\u{7f}c", false)
+    assert pasted == "a31mbc"
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc, lib.ReadSys, lib.StatSys } {
+        let app = App.empty_for_test()
+        let bad_host = ForgeRepo { kind: FORGE_GITHUB, host: "github.com\nhost=evil.example", cli: "gh" }
+        assert auth_login_job(mut app, bad_host, "tok123") is .None
+        assert auth_login_script(bad_host).is_empty()
+        let good_host = ForgeRepo { kind: FORGE_GITHUB, host: "github.com", cli: "gh" }
+        assert auth_login_job(mut app, good_host, "tok\nhost=evil") is .None
+        assert !open_url_browser("file:///etc/passwd")
+        assert !open_url_browser("--help")
+
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-sec-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let base = tmp.path()
+        let repo_dir = "$base/repo"
+        let outside = "$base/secret.txt"
+        std.sys.Fs.make_dir_all(repo_dir)?
+        std.sys.write_text(outside, "TOP_SECRET_VALUE\n")?
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(repo_dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(repo_dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(repo_dir, ["config", "user.email", "t@example.com"], mut log)
+        let ln_cmd = std.sys.Command { program: "ln", args: ["-s", outside.clone(), "$repo_dir/link.txt"], cwd: repo_dir.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000 }
+        let _ = try { std.sys.run_bytes(ln_cmd, 4096)? } catch { std.sys.IoError { .. } => fail std.NotFound {} }
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(repo_dir)
+        defer { if !prev.is_empty() { let _ = change_dir(prev) } }
+        let diff = load_file_diff_in_process("link.txt", false, true, 3)
+        let saw_link_note = false
+        for l in diff.lines {
+            assert !l.text.contains("TOP_SECRET_VALUE")
+            if l.text.contains("Symbolic link ->") { saw_link_note = true }
+        }
+        assert saw_link_note
+        assert read_repo_file_nofollow(repo_dir, "link.txt", 1024) is .None
+        assert !write_repo_file_nofollow(repo_dir, "link.txt", "OVERWRITTEN")
+        assert std.sys.Fs.read_text(outside)?.contains("TOP_SECRET_VALUE")
+        assert read_repo_file_nofollow(repo_dir, "../secret.txt", 1024) is .None
+        assert !write_repo_file_nofollow(repo_dir, "../secret.txt", "OVERWRITTEN")
     }
 }

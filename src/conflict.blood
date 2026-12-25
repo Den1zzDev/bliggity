@@ -1,0 +1,120 @@
+/// Conflict-marker parser and block-by-block resolver for merge/rebase conflicts.
+namespace bliggity
+
+@derive(Copy, Eq, Show)
+pub enum ConflictChoice {
+    Ours
+    Theirs
+    Both
+    BothReversed
+}
+
+pub fn ConflictChoice.label(c: ConflictChoice) -> str {
+    match c {
+        .Ours => "ours",
+        .Theirs => "theirs",
+        .Both => "both (ours first)",
+        .BothReversed => "both (theirs first)",
+    }
+}
+
+/// Parses all standard (and diff3-style) conflict blocks in `text`.
+pub fn parse_conflicts(text: str) -> Vec<ConflictBlock> {
+    let out: Vec<ConflictBlock> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i]
+        if !line.starts_with("<<<<<<<") {
+            i += 1
+            continue
+        }
+        let start = i
+        let ours_label = line[7..line.len()].trim().clone()
+        let ours: Vec<str> = []
+        let base: Vec<str> = []
+        let theirs: Vec<str> = []
+        let has_base = false
+        let theirs_label = ""
+        let mode: u8 = 0
+        i += 1
+        let closed = false
+        while i < lines.len() {
+            let l = lines[i]
+            if l.starts_with(">>>>>>>") {
+                theirs_label = l[7..l.len()].trim().clone()
+                closed = true
+                i += 1
+                break
+            }
+            if mode == 0 && l.starts_with("|||||||") {
+                has_base = true
+                mode = 1
+                i += 1
+                continue
+            }
+            if (mode == 0 || mode == 1) && l == "=======" {
+                mode = 2
+                i += 1
+                continue
+            }
+            if mode == 0 { ours.push(l.clone()) }
+            else if mode == 1 { base.push(l.clone()) }
+            else { theirs.push(l.clone()) }
+            i += 1
+        }
+        if !closed { break }
+        out.push(ConflictBlock {
+            start_line: start,
+            end_line: i,
+            ours,
+            base,
+            theirs,
+            has_base,
+            ours_label: if ours_label.is_empty() { "ours" } else { ours_label },
+            theirs_label: if theirs_label.is_empty() { "theirs" } else { theirs_label },
+        })
+    }
+    out
+}
+
+/// Replaces conflict block `index` in `text` with the chosen side(s), returning the new text.
+pub fn resolve_conflict_text(text: str, index: u64, choice: ConflictChoice) -> Option<str> {
+    let blocks = parse_conflicts(text)
+    if index >= blocks.len() { return .None }
+    let b = blocks[index]
+    let lines = text.lines()
+    let out_lines: Vec<str> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        if i == b.start_line {
+            match choice {
+                .Ours => { for l in b.ours { out_lines.push(l.clone()) } }
+                .Theirs => { for l in b.theirs { out_lines.push(l.clone()) } }
+                .Both => {
+                    for l in b.ours { out_lines.push(l.clone()) }
+                    for l in b.theirs { out_lines.push(l.clone()) }
+                }
+                .BothReversed => {
+                    for l in b.theirs { out_lines.push(l.clone()) }
+                    for l in b.ours { out_lines.push(l.clone()) }
+                }
+            }
+            i = b.end_line
+            continue
+        }
+        out_lines.push(lines[i].clone())
+        i += 1
+    }
+    let result = std.text.join(out_lines, "\n")
+    if text.ends_with("\n") { result.push("\n") }
+    .Some(result)
+}
+
+/// True if `text` still contains a conflict start marker.
+pub fn has_conflict_markers(text: str) -> bool {
+    for line in text.lines() {
+        if line.starts_with("<<<<<<<") { return true }
+    }
+    false
+}

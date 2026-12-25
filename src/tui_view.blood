@@ -29,9 +29,11 @@ pub fn draw_app(app: App, mut v: tui.View<AppMsg>) {
         .None => (),
         .Help => draw_help_modal(app, mut v, p),
         .CommandLog => draw_command_log_modal(app, mut v, p),
+        .CommandOutput => draw_output_modal(app, mut v, p),
         .RecentRepos => draw_recent_repos_modal(app, mut v, p),
         .Commit => draw_commit_modal(app, mut v, p),
-        .NewBranch => draw_input_modal(app, mut v, p, "New Branch", "Branch name:"),
+        .RebaseReword => draw_rebase_reword_modal(app, mut v, p),
+        .NewBranch => draw_input_modal(app, mut v, p, "New Branch", "Branch name:", app.input_text, app.input_cursor),
         .ConfirmDiscard => {
             let msg = if app.confirm_flag {
                 "Permanently delete untracked ${app.confirm_target}? (cannot be undone) (y/n)"
@@ -48,6 +50,16 @@ pub fn draw_app(app: App, mut v: tui.View<AppMsg>) {
         .StashMenu => draw_menu_modal(mut v, p, "Stash Menu", ["Stash tracked changes", "Stash including untracked", "Stash keeping index"], app.modal_cursor),
         .ConflictMenu => draw_menu_modal(mut v, p, "Resolve Conflict: ${clip_text(app.confirm_target, 28)}", ["Take ours", "Take theirs", "Mark resolved"], app.modal_cursor),
         .RebasePlan => draw_rebase_modal(app, mut v, p),
+        .OperationMenu => draw_menu_modal(mut v, p, "Operation (${app.summary.state.label()})", app.operation_items, app.modal_cursor),
+        .UndoPicker => draw_undo_modal(app, mut v, p),
+        .ConfirmUndo => draw_confirm_modal(mut v, p, "Undo Last Action", "Reset --soft to before ${single_line(app.confirm_label)}? (y/n)"),
+        .AddRemote => draw_two_input_modal(app, mut v, p, "Add Remote", "Name:", "URL:"),
+        .EditRemote => draw_input_modal(app, mut v, p, "Edit Remote: ${app.confirm_target}", "Fetch URL:", app.input_text, app.input_cursor),
+        .ConfirmRemoveRemote => draw_confirm_modal(mut v, p, "Remove Remote", "Remove remote ${app.confirm_target} and its remote-tracking branches? (y/n)"),
+        .NewTag => draw_two_input_modal(app, mut v, p, "New Tag", "Tag name:", "Target ref:"),
+        .ConfirmDeleteTag => draw_confirm_modal(mut v, p, "Delete Tag", "Delete tag ${app.confirm_target}? (y/n)"),
+        .AuthMenu => draw_auth_menu_modal(app, mut v, p),
+        .AuthToken => draw_auth_token_modal(app, mut v, p),
     }
 }
 
@@ -95,10 +107,10 @@ priv fn draw_files_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u16) 
     let max_rows = if h > 3 { (h - 3).to_u64() } else { 1 }
     let start = window_start(app.file_sel, vis.len(), max_rows)
     let f_tag = if app.file_filter is .All { "" } else { " [${app.file_filter.label()}]" }
-    let q_tag = if app.filter_active { " /${app.filter_query}_" } else if !app.filter_query.is_empty() { " /${app.filter_query}" } else { "" }
+    let q_tag = if app.filter_active { " /${with_cursor_marker(app.filter_query, app.filter_cursor)}" } else if !app.filter_query.is_empty() { " /${app.filter_query}" } else { "" }
 
     v.col_keyed("p_files", width: .Fill, height: .fixed(h), border: .Rounded, border_color: bc, padding: .x(1)) { v =>
-        v.text("2 Files (${vis.len()})$f_tag$q_tag", foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
+        v.text_untrusted(single_line("2 Files (${vis.len()})$f_tag$q_tag"), foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
         if vis.len() == 0 {
             v.text("  clean", foreground: tui.Color.palette(p.muted))
         } else if app.config.show_file_tree && app.file_tree.len() > 0 {
@@ -266,9 +278,16 @@ priv fn draw_main_panel(app: App, mut v: tui.View<AppMsg>, body_h: u16, full: bo
     let p = app.config.palette
     let active = (app.focus is .Main) || app.staging_mode || full
     let bc = border_color(p, active)
-    let title = if app.staging_mode {
-        if app.staging_staged { "Staging [STAGED]  space:unstage  d:discard  \\:switch  J/K:hunk" }
-        else { "Staging [UNSTAGED]  space:stage  d:discard  \\:switch  J/K:hunk" }
+    let title = if app.conflict_mode {
+        "Conflict Resolver: ${clip_text(app.conflict_file, 32)}  o:ours t:theirs b/B:both u:undo j/k:block esc:exit"
+    } else if app.staging_mode {
+        if app.staging_split_view {
+            "Staging [SPLIT]  space:stage/unstage  d:discard  [:unstaged ]:staged  \\:single  J/K:hunk"
+        } else if app.staging_staged {
+            "Staging [STAGED]  space:unstage  d:discard  \\:split  [:unstaged ]:staged  J/K:hunk"
+        } else {
+            "Staging [UNSTAGED]  space:stage  d:discard  \\:split  [:unstaged ]:staged  J/K:hunk"
+        }
     } else if app.side_by_side {
         "Side-by-Side Diff  |:close  j/k:scroll"
     } else if app.focus is .Status {
@@ -279,13 +298,101 @@ priv fn draw_main_panel(app: App, mut v: tui.View<AppMsg>, body_h: u16, full: bo
 
     let max_rows = if body_h > 3 { (body_h - 3).to_u64() } else { 1 }
     v.col_keyed("p_main", width: .Fill, height: .Fill, border: .Rounded, border_color: bc, padding: .x(1)) { v =>
-        v.text(title, foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: true)
-        if app.focus is .Status && !app.staging_mode && !app.side_by_side {
+        v.text_untrusted(single_line(title), foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: true)
+        if app.conflict_mode {
+            draw_conflict_resolver(app, mut v, p, max_rows)
+        } else if app.focus is .Status && !app.staging_mode && !app.side_by_side {
             draw_about_donut(app, mut v, p, max_rows)
         } else if app.side_by_side {
             draw_sbs_diff(app, mut v, p, max_rows)
+        } else if app.staging_mode && app.staging_split_view {
+            draw_staging_split(app, mut v, p, max_rows)
         } else {
             draw_unified_diff(app, mut v, p, max_rows)
+        }
+    }
+}
+
+priv fn draw_conflict_resolver(app: App, mut v: tui.View<AppMsg>, p: Palette, max_rows: u64) {
+    if app.conflict_blocks.len() == 0 {
+        v.text("  No remaining conflict blocks. Press m to continue/abort or esc to exit.", foreground: tui.Color.palette(p.muted))
+        return
+    }
+    let idx = std.num.min(app.conflict_index, app.conflict_blocks.len() - 1)
+    let b = app.conflict_blocks[idx]
+    v.text_untrusted(single_line("Block ${idx + 1}/${app.conflict_blocks.len()}  ours: ${b.ours_label}  theirs: ${b.theirs_label}"), foreground: tui.Color.palette(p.accent))
+    let emitted: u64 = 0
+    v.text("--- ours ---", foreground: tui.Color.palette(p.added))
+    for l in b.ours {
+        if emitted >= max_rows { break }
+        v.text_untrusted(single_line("  $l"), foreground: tui.Color.palette(p.added))
+        emitted += 1
+    }
+    if b.has_base {
+        if emitted < max_rows { v.text("--- base ---", foreground: tui.Color.palette(p.muted)); emitted += 1 }
+        for l in b.base {
+            if emitted >= max_rows { break }
+            v.text_untrusted(single_line("  $l"), foreground: tui.Color.palette(p.muted))
+            emitted += 1
+        }
+    }
+    if emitted < max_rows { v.text("--- theirs ---", foreground: tui.Color.palette(p.removed)); emitted += 1 }
+    for l in b.theirs {
+        if emitted >= max_rows { break }
+        v.text_untrusted(single_line("  $l"), foreground: tui.Color.palette(p.removed))
+        emitted += 1
+    }
+}
+
+priv fn draw_staging_split(app: App, mut v: tui.View<AppMsg>, p: Palette, max_rows: u64) {
+    let un_staged_active = !app.staging_staged
+    let unstaged_diff = if un_staged_active { app.current_diff } else { app.staging_other_diff }
+    let staged_diff = if un_staged_active { app.staging_other_diff } else { app.current_diff }
+    let unstaged_cursor = if un_staged_active { app.staging_cursor } else { 0 }
+    let staged_cursor = if un_staged_active { 0 } else { app.staging_cursor }
+    let list_h = if max_rows > 1 { max_rows - 1 } else { 0 }
+    v.row(width: .Fill, height: .Fill) { v =>
+        v.box(width: .Fill, height: .Fill) { v =>
+            v.col(width: .Fill, height: .Fill) { v =>
+                let u_title = if un_staged_active { "UNSTAGED (active)" } else { "UNSTAGED" }
+                v.text(u_title, foreground: tui.Color.palette(if un_staged_active { p.accent } else { p.muted }), bold: un_staged_active)
+                draw_diff_pane(app, unstaged_diff, unstaged_cursor, un_staged_active, mut v, p, list_h)
+            }
+        }
+        v.text("│", foreground: tui.Color.palette(p.muted))
+        v.box(width: .Fill, height: .Fill) { v =>
+            v.col(width: .Fill, height: .Fill) { v =>
+                let s_title = if !un_staged_active { "STAGED (active)" } else { "STAGED" }
+                v.text(s_title, foreground: tui.Color.palette(if !un_staged_active { p.accent } else { p.muted }), bold: !un_staged_active)
+                draw_diff_pane(app, staged_diff, staged_cursor, !un_staged_active, mut v, p, list_h)
+            }
+        }
+    }
+}
+
+priv fn draw_diff_pane(app: App, diff: ParsedDiff, cursor: u64, active: bool, mut v: tui.View<AppMsg>, p: Palette, max_rows: u64) {
+    let lines = diff.lines
+    if lines.len() == 0 {
+        v.text("  (no changes)", foreground: tui.Color.palette(p.muted))
+        return
+    }
+    let anchor = if active { cursor } else { 0 }
+    let start = window_start(anchor, lines.len(), max_rows)
+    let end = std.num.min(start + max_rows, lines.len())
+    for i in start..end {
+        let ln = lines[i]
+        let is_cur = active && i == cursor
+        let bg = if is_cur { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
+        let fg = match ln.kind {
+            .Added => tui.Color.palette(p.added),
+            .Removed => tui.Color.palette(p.removed),
+            .HunkHeader => tui.Color.palette(p.hunk),
+            .FileHeader => tui.Color.palette(p.header),
+            .Context => tui.Color.palette(p.title),
+            .Note => tui.Color.palette(p.muted),
+        }
+        v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
+            v.text_untrusted(single_line(ln.text), foreground: fg, background: bg)
         }
     }
 }
@@ -294,7 +401,7 @@ priv fn draw_about_donut(app: App, mut v: tui.View<AppMsg>, p: Palette, max_rows
     let dh = if max_rows > 10 { std.num.min(max_rows - 8, 18) } else { 6 }
     let dw = dh * 2 + 8
     let lines = donut_lines(app.donut_frame, dw, dh)
-    v.text("bliggity  v0.1.0  ·  in-process git via maria-rcks/bit  ·  PR JSON via maria-rcks/bh", foreground: tui.Color.palette(p.accent), bold: true)
+    v.text("bliggity  v${VERSION}  ·  in-process git via maria-rcks/bit  ·  PR JSON via maria-rcks/bh", foreground: tui.Color.palette(p.accent), bold: true)
     v.text_untrusted(single_line("Repo: ${app.summary.root}  ·  HEAD: ${app.summary.head_short}  ·  Staged: ${app.summary.staged_count}  Unstaged: ${app.summary.unstaged_count}  Untracked: ${app.summary.untracked_count}"), foreground: tui.Color.palette(p.title))
     v.text("", foreground: tui.Color.palette(p.muted))
     for l in lines {
@@ -424,17 +531,23 @@ priv fn draw_graph_viewer(app: App, mut v: tui.View<AppMsg>, body_h: u16) {
 
 priv fn draw_footer(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     v.row_keyed("footer", width: .Fill, height: .fixed(1), gap: 2, padding: .x(1)) { v =>
-        if !app.toast.is_empty() {
+        if !app.busy_label.is_empty() {
+            v.text_untrusted(single_line("⏳ ${app.busy_label}"), foreground: tui.Color.palette(p.warning), bold: true)
+        } else if !app.toast.is_empty() {
             let tfg = if app.toast_is_error { tui.Color.palette(p.unstaged) } else { tui.Color.palette(p.active) }
             v.text_untrusted(single_line(app.toast), foreground: tfg, bold: true)
         } else {
-            let hints = match app.focus {
-                .Files => "space:stage  a:all  c:commit  d:discard  enter:hunks  /:filter  |:split  f:fetch  p:pull  P:push  ?:help  q:quit",
-                .Branches => "space:checkout  n:new  d:del  M:merge  r:rebase  s:sort  W:mark  [:tab  ]:tab  ?:help  q:quit",
-                .Commits => "i:rebase-plan  g:reset  t:revert  c:cherry-pick  ctrl+l:graph  ctrl+z:undo  ?:help  q:quit",
+            let hints = if app.conflict_mode {
+                "o:ours  t:theirs  b:both  B:both-rev  u:undo  j/k:block  esc:exit"
+            } else if app.staging_mode {
+                "space:stage/unstage  d:discard  [:unstaged ]:staged  \\:split  J/K:hunk  c:commit  e:edit  esc:exit"
+            } else { match app.focus {
+                .Files => "space:stage  a:all  c:commit  A:amend  w:no-verify  d:discard  enter:stage/conflicts  e:edit  /:filter  m:ops  f:fetch  p:pull  P:push  ?:help  q:quit",
+                .Branches => "Local: space:checkout n:new d:del M:merge r:rebase s:sort W:mark | Remotes: a:add e:edit x:remove f:fetch | Tags: space:checkout n:new d:del P:push",
+                .Commits => "i:rebase-plan  g:reset  t:revert  c:cherry-pick  T:tag  space:checkout  ctrl+l:graph  ctrl+z:undo  ctrl+y:redo",
                 .Stash => "s:stash-menu  space:apply  g:pop  d:drop  ?:help  q:quit",
-                _ => "1-5:panels  tab:diff  |:split  z:zoom  ctrl+r:repos  @:log  ?:help  q:quit",
-            }
+                _ => "1-5:panels  tab:diff  |:split  z:zoom  ctrl+r:repos  m:ops  @:log  ?:help  q:quit",
+            } }
             v.text(hints, foreground: tui.Color.palette(p.footer))
         }
     }
@@ -448,31 +561,35 @@ priv fn draw_help_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
         "tab         Toggle focus between side panel and Diff",
         "z           Maximize Diff panel",
         "|           Side-by-side diff review",
-        "space       Stage file / checkout branch / apply stash",
-        "a           Stage all changes (Files)",
-        "c / A       Commit dialog / Amend commit",
-        "d           Discard file / hunk / line / delete branch / drop stash",
-        "enter       Open line/hunk staging view",
+        "space       Stage/unstage file / checkout branch or tag / apply stash / resolve conflict menu",
+        "a           Stage all changes (Files) / add remote (Remotes)",
+        "c / A / w   Commit / Amend (full message prefilled) / Commit --no-verify",
+        "d           Discard file, hunk, line / delete branch, tag / drop stash / remove remote",
+        "enter       Open line/hunk staging view or per-block conflict resolver",
         "J / K       Jump next / prev hunk",
-        "i           Interactive rebase plan editor (Commits)",
+        "i           Interactive rebase plan editor (p/d/s/f/e, r reword, ctrl+j/k move, enter run)",
         "g           Reset menu (Commits) / Pop stash (Stash)",
         "t           Revert commit",
+        "T           Tag commit (Commits) / tag actions (Tags: n new, d delete, P push)",
+        "e           Open selected file in editor (editor_command / editor_preset / $$EDITOR)",
+        "m           Merge/rebase/cherry-pick continue, skip, abort; resolve conflicts",
         "ctrl+l      Full-screen commit graph viewer",
         "ctrl+r      Switch recent repositories",
         "ctrl+w      Toggle soft wrap",
-        "ctrl+z      Undo last HEAD move via reflog",
+        "ctrl+z      Undo picker (HEAD reflog, reset --soft)",
+        "ctrl+y      Redo last undo",
         "f / p / P   Fetch / Pull / Smart Push (--force-with-lease)",
         "s           Sort branches / Stash menu",
-        "m           Resolve conflict menu",
         "@           Command log overlay",
         "R           Refresh repo in-process via bit",
         "y           Yank path / branch / commit hash",
+        "L           Login / auth (GitHub, git.cafe)",
         "? / q       Close help / Quit",
     ]
     v.overlay("ov_help", width: .fixed(72), height: .fixed(22), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
-            let q = if app.help_query.is_empty() { "" } else { "  [filter: ${app.help_query}]" }
-            v.text("Keybindings$q (esc/? to close, type to filter)", foreground: tui.Color.palette(p.accent), bold: true)
+            let q = if app.help_query.is_empty() { "" } else { "  [filter: ${with_cursor_marker(app.help_query, app.help_cursor)}]" }
+            v.text_untrusted(single_line("Keybindings$q (esc/? to close, type to filter)"), foreground: tui.Color.palette(p.accent), bold: true)
             let filtered: Vec<str> = []
             for e in entries {
                 if !app.help_query.is_empty() && !contains_icase(e, app.help_query) { continue }
@@ -527,29 +644,94 @@ priv fn draw_commit_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let slim = app.config.commit_summary_limit
     let slen = app.commit_summary.len()
     let sc = if slen > slim { tui.Color.palette(p.unstaged) } else { tui.Color.palette(p.active) }
-    let title = if app.commit_amend { "Amend Commit" } else { "Commit Message" }
+    let title = if app.modal is .RebaseReword { "Reword Commit" } else if app.commit_amend { "Amend Commit" } else { "Commit Message" }
     let max_body_col: u64 = 0
     for bl in app.commit_body.lines() {
         if bl.len() > max_body_col { max_body_col = bl.len() }
     }
     let body_color = if max_body_col > app.config.commit_body_guide { tui.Color.palette(p.warning) } else { tui.Color.palette(p.muted) }
+    let (sum_marked, _) = marked_lines_with_cursor(app.commit_summary, app.commit_cursor)
+    let sum_line = if app.commit_focus_body {
+        single_line(app.commit_summary)
+    } else if sum_marked.len() > 0 {
+        single_line(sum_marked[0])
+    } else { "_" }
+    let (body_lines, body_cur_line) = marked_lines_with_cursor(app.commit_body, app.commit_body_cursor)
+    let b_start = if body_cur_line > 2 { body_cur_line - 2 } else { 0 }
+    let b_end = std.num.min(b_start + 6, body_lines.len())
     v.overlay("ov_commit", width: .fixed(76), height: .fixed(14), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text("$title  (tab:field  enter:commit  esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
             v.text("Summary ($slen/$slim):", foreground: sc)
-            v.text_untrusted("${single_line(app.commit_summary)}${if !app.commit_focus_body { "_" } else { "" }}", foreground: tui.Color.palette(p.selected_fg))
+            v.text_untrusted(sum_line, foreground: tui.Color.palette(p.selected_fg))
             v.text("Body ($max_body_col/${app.config.commit_body_guide} cols):", foreground: body_color)
-            v.text_untrusted("${single_line(app.commit_body)}${if app.commit_focus_body { "_" } else { "" }}", foreground: tui.Color.palette(p.title))
+            if body_lines.len() == 0 {
+                v.text_untrusted(if app.commit_focus_body { "_" } else { "" }, foreground: tui.Color.palette(p.title))
+            } else {
+                for bi in b_start..b_end {
+                    v.text_untrusted(single_line(body_lines[bi]), foreground: tui.Color.palette(p.title))
+                }
+            }
         }
     }
 }
 
-priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt: str) {
-    v.overlay("ov_input", width: .fixed(56), height: .fixed(7), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+priv fn draw_rebase_reword_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
+    draw_commit_modal(app, mut v, p)
+}
+
+priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt: str, value: str, cursor: u64) {
+    v.overlay("ov_input", width: .fixed(60), height: .fixed(7), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.accent), bold: true)
             v.text(prompt, foreground: tui.Color.palette(p.muted))
-            v.text_untrusted("${app.input_text}_", foreground: tui.Color.palette(p.selected_fg))
+            v.text_untrusted(single_line(with_cursor_marker(value, cursor)), foreground: tui.Color.palette(p.selected_fg))
+        }
+    }
+}
+
+priv fn draw_two_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt1: str, prompt2: str) {
+    let c1 = tui.Color.palette(if !app.input_focus_alt { p.accent } else { p.muted })
+    let c2 = tui.Color.palette(if app.input_focus_alt { p.accent } else { p.muted })
+    v.overlay("ov_input2", width: .fixed(64), height: .fixed(9), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+        v.col(width: .Fill, height: .Fill, gap: 1) { v =>
+            v.text_untrusted(single_line("$title  (tab:field  enter:confirm  esc:cancel)"), foreground: tui.Color.palette(p.accent), bold: true)
+            v.text(prompt1, foreground: c1)
+            v.text_untrusted(single_line(with_cursor_marker(app.input_text, app.input_cursor)), foreground: tui.Color.palette(p.selected_fg))
+            v.text(prompt2, foreground: c2)
+            v.text_untrusted(single_line(with_cursor_marker(app.input_text2, app.input_cursor2)), foreground: tui.Color.palette(p.selected_fg))
+        }
+    }
+}
+
+priv fn draw_output_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
+    let lines = app.modal_output.lines()
+    v.overlay("ov_output", width: .fixed(90), height: .fixed(22), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+        v.col(width: .Fill, height: .Fill) { v =>
+            v.text_untrusted(single_line("${clip_text(app.modal_title, 72)}  (j/k:scroll  esc:close)"), foreground: tui.Color.palette(p.accent), bold: true)
+            let start = window_start(app.modal_scroll, lines.len(), 19)
+            let end = std.num.min(start + 19, lines.len())
+            for li in start..end {
+                v.text_untrusted(single_line(lines[li]), foreground: tui.Color.palette(p.title))
+            }
+        }
+    }
+}
+
+priv fn draw_undo_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
+    v.overlay("ov_undo", width: .fixed(84), height: .fixed(20), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+        v.col(width: .Fill, height: .Fill) { v =>
+            v.text("Undo via HEAD reflog (enter:select  esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
+            let start = window_start(app.modal_cursor, app.undo_entries.len(), 17)
+            let end = std.num.min(start + 17, app.undo_entries.len())
+            for i in start..end {
+                let e = app.undo_entries[i]
+                let bg = if i == app.modal_cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
+                let fg = if i == app.modal_cursor { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }
+                v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
+                    v.text_untrusted(single_line("${e.selector}  ${short_hash_of(e.new_oid)}  ${e.message}"), foreground: fg, background: bg)
+                }
+            }
         }
     }
 }
@@ -579,10 +761,32 @@ priv fn draw_menu_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, items: 
     }
 }
 
+priv fn draw_auth_menu_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
+    let provider = if app.auth_kind == 1 { "GitHub" } else if app.auth_kind == 2 { "git.cafe" } else { "Forge" };
+    let repo_part = if app.auth_owner.is_empty() { app.auth_host.clone() } else { "${app.auth_host}/${app.auth_owner}/${app.auth_repo}" }
+    let title = "Login: $provider · $repo_part"
+    draw_menu_modal(mut v, p, title, app.auth_menu_items, app.modal_cursor)
+}
+
+priv fn draw_auth_token_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
+    let masked = ""
+    let d: [u8] = app.input_text
+    let mut_cap = std.num.min(d.len, 64)
+    for _ in 0..mut_cap { masked.push("•") }
+    let shown = if masked.is_empty() { "_" } else { "${masked}${if app.input_cursor < app.input_text.len() { "│" } else { "_" }}" }
+    v.overlay("ov_token", width: .fixed(68), height: .fixed(8), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+        v.col(width: .Fill, height: .Fill, gap: 1) { v =>
+            v.text_untrusted(single_line("Personal access token: ${app.auth_host} (enter:save  esc:cancel)"), foreground: tui.Color.palette(p.accent), bold: true)
+            v.text("Token is stored by ${app.auth_cli} or git credential helper, never in repo config.", foreground: tui.Color.palette(p.muted))
+            v.text_untrusted(shown, foreground: tui.Color.palette(p.selected_fg))
+        }
+    }
+}
+
 priv fn draw_rebase_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     v.overlay("ov_rebase", width: .fixed(76), height: .fixed(18), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
-            v.text("Rebase Plan (p:pick d:drop s:squash f:fixup r:reword e:edit esc:close)", foreground: tui.Color.palette(p.accent), bold: true)
+            v.text("Rebase Plan (p:pick d:drop s:squash f:fixup e:edit r:reword ctrl+j/k:move enter:run esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
             let start = window_start(app.rebase_cursor, app.rebase_items.len(), 14)
             let end = std.num.min(start + 14, app.rebase_items.len())
             for i in start..end {
@@ -597,8 +801,4 @@ priv fn draw_rebase_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     }
 }
 
-priv fn window_start(sel: u64, total: u64, visible: u64) -> u64 {
-    if total <= visible || sel < visible / 2 { return 0 }
-    let s = sel - visible / 2
-    if s + visible > total { total - visible } else { s }
-}
+

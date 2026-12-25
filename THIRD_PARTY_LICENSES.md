@@ -5,12 +5,13 @@
 ## `maria-rcks/bit` (GPL-2.0-only and transitive notices)
 
 - Repository is <https://github.com/maria-rcks/bit>.
-- Commit is `5ab98c4a4b3e4627a1c8e95f6e2dd606a135ba73`.
-- Vendored path is `vendor/bit/lib/` (40 Blood source files; `front.blood`, `refresh.blood`, and `worktree_write.blood` are omitted as unused CLI and write modules).
+- Commit is `a688328283290e2ff5feffcbcd27aa3997948c9f`.
+- Vendored path is `vendor/bit/lib/` (26 `namespace lib` Blood source files; `namespace bit.*` CLI/write modules and `wlib/`-dependent modules such as `front.blood`, `ort.blood`, `refresh.blood`, `lockfile.blood`, and `worktree_write.blood` are omitted as unused).
 - License and notice files:
   - `vendor/bit/LICENSE` (GPL-2.0-only)
   - `vendor/bit/THIRD-PARTY.md` (upstream third-party attribution summary)
   - `vendor/bit/licenses/lgpl-2.1.txt` (LGPL-2.1-or-later, covering `vendor/bit/lib/xdiff.blood`, ported from git's `xdiff`)
+  - `vendor/bit/licenses/jgit-edl.txt` (Eclipse Distribution License 1.0, retained verbatim with upstream `vendor/bit/THIRD-PARTY.md`; covers unvendored `wlib/histogram.blood`)
   - `vendor/bit/licenses/blood-MIT.txt` (Blood packages MIT notice)
   - `vendor/bit/licenses/musl-MIT.txt` (musl libc MIT notice, linked statically)
   - `vendor/bit/licenses/unicode.txt` (Unicode license)
@@ -20,11 +21,11 @@
 ## `maria-rcks/bh` (MIT)
 
 - Repository is <https://github.com/maria-rcks/bh>.
-- Commit is `97b69b83da1951d8c8120103da6900268db48de2`.
+- Commit is `e3cfe9834e23c9dae782181a8e106f5a09ceb749`.
 - Vendored path is `vendor/bh/json.blood`.
 - License copy is `vendor/bh/LICENSE`.
 
-`maria-rcks/bh` provides the pure-Blood JSON parser (`bh.parse_json`) for reading pull request status output from `bh` or `gh`.
+`maria-rcks/bh` provides the pure-Blood JSON parser (`bh.parse_json`) for reading pull request status output from `gh` and `cafe`.
 
 ## `simoarpe/ziggity` (MIT)
 

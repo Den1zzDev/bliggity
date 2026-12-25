@@ -2,11 +2,16 @@
 namespace lib
 
 /// git's shell patterns. With `pathname`, only `**` crosses a slash. `fold` ignores ASCII case.
-pub fn wildmatch(p: [u8], s: [u8], pathname: bool, fold: bool) -> bool { wild_from(p, 0, s, 0, pathname, fold) }
+pub fn wildmatch(p: [u8], s: [u8], pathname: bool, fold: bool) -> bool { wild_from(p, 0, s, 0, pathname, fold) is .Yes }
+
+/// `Segment`: no star that stops at a slash can still make it fit. `Never`: no star at all can, because a later one
+/// has tried every place up to the end. Without these two, every star would multiply the work.
+@derive(Copy)
+priv enum Fit { Yes, No, Segment, Never }
 
 priv fn low(b: u8, fold: bool) -> u8 { if fold && b >= 'A' && b <= 'Z' { b + 32 } else { b } }
 
-priv fn wild_from(p: [u8], start: u64, s: [u8], from: u64, pathname: bool, fold: bool) -> bool {
+priv fn wild_from(p: [u8], start: u64, s: [u8], from: u64, pathname: bool, fold: bool) -> Fit {
     let i: u64 = start
     let j: u64 = from
     while i < p.len {
@@ -20,39 +25,44 @@ priv fn wild_from(p: [u8], start: u64, s: [u8], from: u64, pathname: bool, fold:
                 let closes: bool = i == p.len || p[i] == '/' || (p[i] == '\\' && i + 1 < p.len && p[i + 1] == '/')
                 if opens && closes {
                     // `**/` also stands for no folder at all.
-                    if i < p.len && p[i] == '/' && wild_from(p, i + 1, s, j, pathname, fold) { return true }
+                    if i < p.len && p[i] == '/' {
+                        let none: Fit = wild_from(p, i + 1, s, j, pathname, fold)
+                        if none is .Yes || none is .Never { return none }
+                    }
                     cross = true
                 }
             }
-            if i == p.len { return cross || std.bytes.find_byte(s, j, s.len, '/') == s.len }
+            if i == p.len { return if cross || std.bytes.find_byte(s, j, s.len, '/') == s.len { .Yes } else { .Segment } }
             while true {
-                if wild_from(p, i, s, j, pathname, fold) { return true }
-                if j >= s.len || (!cross && s[j] == '/') { return false }
+                let rest: Fit = wild_from(p, i, s, j, pathname, fold)
+                if rest is .Yes || rest is .Never || (rest is .Segment && !cross) { return rest }
+                if j >= s.len { return .Never }
+                if !cross && s[j] == '/' { return .Segment }
                 j += 1
             }
         }
-        if j >= s.len { return false }
+        if j >= s.len { return .No }
         let t: u8 = low(s[j], fold)
         if c == '?' {
-            if pathname && t == '/' { return false }
+            if pathname && t == '/' { return .No }
         } else if c == '[' {
-            let .Some(next) = bracket_matches(p, i, t, fold) else { return false }
-            if !next.0 || (pathname && t == '/') { return false }
+            let .Some(next) = bracket_matches(p, i, t, fold) else { return .No }
+            if !next.0 || (pathname && t == '/') { return .No }
             i = next.1
             j += 1
             continue
         } else {
             if c == '\\' {
                 i += 1
-                if i >= p.len { return false }
+                if i >= p.len { return .No }
                 c = p[i]
             }
-            if low(c, fold) != t { return false }
+            if low(c, fold) != t { return .No }
         }
         i += 1
         j += 1
     }
-    j == s.len
+    if j == s.len { .Yes } else { .No }
 }
 
 /// Whether the bracket at `at` matches `t`, and where it ends. `None` when it never ends.
@@ -161,6 +171,18 @@ pub fn parse_rules(d: [u8], base: [u8]) -> Rules {
     rules
 }
 
+/// Whether a pattern with special bytes matches. For a path git compares the plain start by itself and matches only what follows. So in
+/// `a**/b` the stars are at the start of what is matched, and stand for any folders.
+priv fn matches(p: [u8], s: [u8], base_only: bool, fold: bool) -> bool {
+    if base_only { return wildmatch(p, s, false, fold) }
+    let lead: u64 = 0
+    while lead < p.len && p[lead] != '*' && p[lead] != '?' && p[lead] != '[' && p[lead] != '\\' {
+        if lead >= s.len || low(p[lead], fold) != low(s[lead], fold) { return false }
+        lead += 1
+    }
+    wildmatch(p[lead..], s[lead..], true, fold)
+}
+
 /// What the rules say about `path`: `true` to ignore it, `false` to keep it, `None` for nothing.
 pub fn Rules.judge(r: Rules, path: [u8], folder: bool, fold: bool) -> Option<bool> {
     let base: u64 = r.base.len()
@@ -174,7 +196,7 @@ pub fn Rules.judge(r: Rules, path: [u8], folder: bool, fold: bool) -> Option<boo
         if r.list[i].folder && !folder { continue }
         let rule: [u8] = r.list[i].text.view_of()
         let subject: [u8] = if r.list[i].base_only { below[last..] } else { below }
-        let hit: bool = if r.list[i].wild { wildmatch(rule, subject, !r.list[i].base_only, fold) }
+        let hit: bool = if r.list[i].wild { matches(rule, subject, r.list[i].base_only, fold) }
             else if fold { wildmatch(rule, subject, false, true) }
             else { std.bytes.eq(rule, subject) }
         if hit { return .Some(!r.list[i].negated) }
@@ -225,7 +247,7 @@ priv fn new_scan(repo: Repo, every: bool) -> Scan needs { std.sys.Env, std.os.Li
         _ => "$user/.config",
     }
     for file in ["$xdg/git/ignore", "${repo.common}/info/exclude"] {
-        if read_small(file, 16777216)? is .Some(data) { scan.shared.push(parse_rules(data, b"")) }
+        if read_small(file, 16777216)? is .Some(data) { check_nul(data)?; scan.shared.push(parse_rules(data, b"")) }
     }
     scan
 }
@@ -262,6 +284,7 @@ pub fn ignored(repo: Repo, path: [u8], folder: bool) -> bool needs { std.sys.Env
 
 /// [[untracked]] below one folder, whose name ends in a slash. Nothing when the folder is ignored.
 pub fn untracked_in(repo: Repo, index: Index, every: bool, start: [u8]) -> Vec<Vec<u8>> needs { std.sys.Env, std.os.Libc, ReadSys, StatSys, std.tasks.Tasks } fails { Pass } {
+    check_left_out(index)?
     let scan: Scan = new_scan(repo, every)?
     let (open, first): (bool, Option<u64>) = enter(mut scan, start)?
     if !open { return [] }
@@ -298,7 +321,19 @@ priv fn read_rules(folder: [u8]) -> Option<Rules> needs { std.os.Libc } fails { 
     let st: std.sys.CStat = std.sys.zero_stat()
     if std.os.lstat_bytes_code(file, mut st) == 0 && (std.sys.stat_mode(st).to_u32() & 0o170000u32) == 0o120000u32 { fail Pass {} }
     let .Some(data) = read_small(file, 16777216)? else { return .None }
+    check_nul(data)?
     .Some(parse_rules(data, folder))
+}
+
+/// For git a NUL ends a line early.
+priv fn check_nul(d: [u8]) fails { Pass } { if std.bytes.find_byte(d, 0, d.len, 0u8) < d.len { fail Pass {} } }
+
+/// Raises [[Pass]] when the index has an ignore file that was left out of the working tree: git takes the index's.
+pub fn check_left_out(index: Index) needs { StatSys } fails { Pass } {
+    for i in 0..index.entries.len() {
+        let name: [u8] = index.name(i)
+        if index.entries[i].skip_worktree && name.len >= 10 && std.bytes.eq(name[name.len - 10..], b".gitignore") && !named(text(name)?) { fail Pass {} }
+    }
 }
 
 priv fn list_folder(folder: [u8]) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { Pass } {
