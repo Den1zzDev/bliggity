@@ -49,7 +49,7 @@ DOC_FILES = [
 
 SUMMARY = "Terminal UI for Git written in Blood"
 DESCRIPTION = (
-    "Unofficial fork and rewrite of ziggity in Blood 0.0.20, using\n"
+    "Unofficial fork and rewrite of ziggity in Blood 0.0.22, using\n"
     "maria-rcks/bit for in-process Git reads and maria-rcks/bh for\n"
     "GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary\n"
     "with zero git subprocess forks on load or while idle."

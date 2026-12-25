@@ -1,10 +1,10 @@
 # Agent and contributor guide
 
-`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in Blood `0.0.20`. It embeds [maria-rcks/bit](https://github.com/maria-rcks/bit) and [maria-rcks/bh](https://github.com/maria-rcks/bh) in-process.
+`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in Blood `0.0.22`. It embeds [maria-rcks/bit](https://github.com/maria-rcks/bit) and [maria-rcks/bh](https://github.com/maria-rcks/bh) in-process.
 
 ## Repository map
 
-- `package.blood` and `package.lock`: Blood manifest (`toolchain: "0.0.20"`, dependencies `tui`, `git`, `regex`, and FFI symbols for `vendor/bit/lib/` plus macOS `_NSGetExecutablePath`).
+- `package.blood` and `package.lock`: Blood manifest (`toolchain: "0.0.22"`, dependencies `tui`, `git`, `regex`, and FFI symbols for `vendor/bit/lib/` plus macOS `_NSGetExecutablePath`).
 - `vendor/bit/lib/`: 26 `namespace lib` Blood source files from `maria-rcks/bit` (GPL-2.0-only) for the in-process Git engine.
 - `vendor/bh/json.blood`: pure-Blood JSON parser from `maria-rcks/bh` (MIT) for pull request status output.
 - `src/main.blood`: fast `--help` and `--version` exits, hidden `--sequence-editor` and `--rebase-editor` helpers, and root service wiring (including `DarwinExeSys`).

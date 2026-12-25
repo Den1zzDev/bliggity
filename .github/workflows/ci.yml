@@ -14,10 +14,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld musl-tools git python3 curl
-      - name: Install pinned Blood 0.0.20 (SHA-256 verified)
+      - name: Install pinned Blood 0.0.22 (SHA-256 verified)
         run: |
           set -euo pipefail
-          ver=0.0.20
+          ver=0.0.22
           archive="blood-${ver}-linux-x86_64.tar.gz"
           base="https://github.com/anomalyco/blood/releases/download/v${ver}"
           tmp=$(mktemp -d)

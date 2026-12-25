@@ -36,4 +36,4 @@ Press `o` or `G` on a local branch to open its PR (or the forge compare/reposito
 
 - T3 Code (`pingdotgg/t3code`) source-control auth: `GitHubCredentials.ts`, `GitHubAppSignIn.ts`, `GitHubRequestPolicy.ts`, `GitCafeCredentials.ts`, `GitCafeApi.ts`, `gitCafeHosts.ts`, and `ServerSecretStore.ts`.
 - `gh` CLI auth device flow and `gh auth git-credential`, `cafe` CLI (`auth login`, `auth http setup`, `api`), the `git credential` protocol, `ziggity`'s `gh`/`glab` PR loader and askpass design, `lazygit`'s `gh auth token` resolution, and `gitui`'s credential helper usage.
-- Blood `0.0.20` ecosystem packages: `std.sync.Channel`, `terminal.WakeChannel`/`Waker`, and `pkg/watch` (a future option for zero-subprocess refresh). Blood's HTTP/TLS stack was skipped for default auth because Blood `0.0.20` marks it pre-alpha and unaudited.
+- Blood `0.0.22` ecosystem packages: `std.sync.Channel`, `terminal.WakeChannel`/`Waker`, and `pkg/watch` (a future option for zero-subprocess refresh). Blood's HTTP/TLS stack was skipped for default auth because Blood `0.0.22` marks it pre-alpha and unaudited.

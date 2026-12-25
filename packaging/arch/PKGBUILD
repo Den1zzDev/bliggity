@@ -11,7 +11,7 @@ options=('!strip' '!debug')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
-# To build from source with PKGBUILD, install Blood 0.0.20, clang, lld, and musl or zig.
+# To build from source with PKGBUILD, install Blood 0.0.22, clang, lld, and musl or zig.
 # scripts/build-packages.sh passes a prebuilt static dist/bliggity binary into a staging PKGBUILD.
 build() {
   cd "${srcdir}/${pkgname}-${pkgver}"

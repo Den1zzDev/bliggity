@@ -20,7 +20,7 @@ Both binaries ran on the `ziggity` repository using upstream `ziggity`'s `docs/b
 | Own CPU time over 10 seconds | 0 ms | 0 ms |
 | Total CPU including git children | 0 ms | 195.1 ms |
 
-On the local Linux `x86_64` build, `bliggity 0.2.0` is `2,391,024 B` (`2.28 MiB`, `+408,320 B` / `+20.6%` vs `0.1.0`) with 0 dynamic libraries and `0.091 ms` to `0.159 ms` median `--version` startup (30 runs via Python `subprocess.run`), still smaller than upstream `ziggity`'s `2.4 MiB` binary. On the `bliggity` checkout, settled RSS is `3.46 MiB` (`0.1.0` was `3.14 MiB` on the `ziggity` repo) with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU): PR badges load lazily when Branches opens, and background auto-fetch is opt-in (`auto_fetch_ms = 0`).
+On the local Linux `x86_64` build with Blood `0.0.22`, `bliggity` is `2,442,008 B` (`2.33 MiB`, `+50,984 B` vs Blood `0.0.20` `v0.2.0` at `2,391,024 B`, and `+459,304 B` / `+23.2%` vs `0.1.0`) with 0 dynamic libraries, still `22,352 B` smaller than upstream `ziggity`'s `2,464,360 B` binary. On the `bliggity` checkout (measured on `v0.2.0`/Blood `0.0.20`), settled RSS is `3.46 MiB` (`0.1.0` was `3.14 MiB` on the `ziggity` repo) with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU): PR badges load lazily when Branches opens, and background auto-fetch is opt-in (`auto_fetch_ms = 0`).
 
 ## Where bliggity is ahead
 
@@ -36,7 +36,7 @@ On the local Linux `x86_64` build, `bliggity 0.2.0` is `2,391,024 B` (`2.28 MiB`
 - Upstream `ziggity` enables background auto-fetch polling by default; `bliggity` keeps zero idle work by default and makes fetch opt-in.
 - Upstream `ziggity` includes mouse drag selection inside dialogs, custom patch and rebase-magic workflows, commit metadata editing, worktrees and submodules panels, bisect navigation, GPG signature verification, range selection across lists, global `/` filtering on branches/commits/tags, AI PR description generation, in-TUI HTTPS askpass prompts, and automatic SSH/HTTPS fallback.
 - Upstream `ziggity` offers more granular progress and cancellation on mutations; `bliggity` queues operations on one worker thread and waits for an active child on quit.
-- Zig `0.17.1` is more mature than pre-alpha Blood `0.0.20`.
+- Zig `0.17.1` is more mature than pre-alpha Blood `0.0.22`.
 - Upstream `ziggity` uses MIT. `bliggity` uses GPL-2.0-only because it vendors `maria-rcks/bit`.
 
 ## Compared with lazygit and gitui

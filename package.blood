@@ -3,7 +3,7 @@ Package {
     name: "bliggity"
     src: "."
     entry: "bliggity.main"
-    toolchain: "0.0.20"
+    toolchain: "0.0.22"
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "git", source: .Blood, caps: [.Env, .Fs] }

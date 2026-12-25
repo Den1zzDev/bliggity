@@ -1,6 +1,6 @@
 # Contributing to bliggity
 
-You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform testing (especially macOS, which the maintainer cannot test), or documentation. Both Blood `0.0.20` and `bliggity 0.2.0` are pre-1.0 software, so expect breaking changes.
+You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform testing (especially macOS, which the maintainer cannot test), or documentation. Both Blood `0.0.22` and `bliggity 0.2.0` are pre-1.0 software, so expect breaking changes.
 
 Participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md). Report security bugs privately using [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
@@ -18,7 +18,7 @@ State the origin in every pull request:
 
 Install these tools before running checks:
 
-- Blood `0.0.20` with its precompiled `std-store` (selected automatically by `toolchain: "0.0.20"` in `package.blood`)
+- Blood `0.0.22` with its precompiled `std-store` (selected automatically by `toolchain: "0.0.22"` in `package.blood`)
 - Clang `16` or later and `lld` (on macOS, Xcode Command Line Tools are used by `blood build`)
 - On Linux: `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled musl target) for static builds
 - `git` (used by tests and fallback commands)

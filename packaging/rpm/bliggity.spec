@@ -12,7 +12,7 @@ URL:            https://github.com/Den1zzDev/bliggity
 Requires:       git
 
 %description
-Unofficial fork and rewrite of ziggity in Blood 0.0.20, using
+Unofficial fork and rewrite of ziggity in Blood 0.0.22, using
 maria-rcks/bit for in-process Git reads and maria-rcks/bh for
 GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary
 with zero git subprocess forks on load or while idle.

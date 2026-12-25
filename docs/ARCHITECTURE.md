@@ -1,6 +1,6 @@
 # Architecture
 
-`bliggity` is a single-binary Blood `0.0.20` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood with zero new runtime dependencies added in `0.2.0`.
+`bliggity` is a single-binary Blood `0.0.22` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood with zero new runtime dependencies added in `0.2.0`.
 
 ## Layer split
 
@@ -77,7 +77,7 @@ On Linux `x86_64`:
 3. Both link paths compile shards in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full`.
    - When `/usr/lib/x86_64-linux-musl` exists, `build.sh` links directly with `clang -Os -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,norelro -Wl,-z,noseparate-code`.
    - When system musl is absent and `zig` is installed, `build.sh` runs cross-module LTO with `clang -Os -flto=full -fuse-ld=lld -r -nostdlib` into one ELF object, then links it statically with `zig cc -target x86_64-linux-musl -static -Os -s -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,norelro`.
-4. The `0.2.0` Linux `x86_64` static musl binary is `2,391,024 B` (`2.28 MiB`) with 0 dynamic libraries.
+4. On Linux `x86_64` with Blood `0.0.22`, the static musl binary is `2,442,008 B` (`2.33 MiB`) with 0 dynamic libraries (Blood `0.0.20` produced `2,391,024 B` / `2.28 MiB`).
 
 On macOS (`Darwin`):
 

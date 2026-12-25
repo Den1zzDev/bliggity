@@ -1,6 +1,6 @@
 # Security policy
 
-Both Blood `0.0.20` and `bliggity 0.2.0` are pre-1.0 software. Do not rely on `bliggity` in security-sensitive production workflows without independent review. Fixes land on `main` only.
+Both Blood `0.0.22` and `bliggity 0.2.0` are pre-1.0 software. Do not rely on `bliggity` in security-sensitive production workflows without independent review. Fixes land on `main` only.
 
 ## Reporting a vulnerability
 
@@ -44,7 +44,7 @@ In-process diff previews skip known binary extensions, check disk and untracked 
 ### Vendored code and Blood toolchain
 
 - `package.blood` declares only the needed libc symbols for `vendor/bit/lib/io.blood` plus target-gated `@target(os: "macos")` `_NSGetExecutablePath`. Unused `execv`, `umask`, and `unsetenv` entries were removed in `0.2.0`.
-- Blood `0.0.20` marks its cryptography and TLS packages as unaudited and pre-alpha. `bliggity` executes no Blood cryptography or TLS code. Network operations delegate to system `git`, `gh`, or `cafe`.
+- Blood `0.0.22` marks its cryptography and TLS packages as unaudited and pre-alpha. `bliggity` executes no Blood cryptography or TLS code. Network operations delegate to system `git`, `gh`, or `cafe`.
 - Background jobs run on one worker thread for the lifetime of the TUI using `std.sync.Channel` and wake the UI through `WakeChannel`. Results apply on the UI thread.
 
 ## Known security gaps

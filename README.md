@@ -1,6 +1,6 @@
 # bliggity
 
-`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.20`. It embeds two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
+`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.22`. It embeds two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
 
 - [maria-rcks/bit](https://github.com/maria-rcks/bit) (`vendor/bit/lib/`) runs Git reads in-process: repository discovery, the object store, packed and loose refs, the index, status diffs, rename detection, commit history, ahead and behind counts, and `xdiff` line diffing with 0 `git` subprocess forks on load or while idle.
 - [maria-rcks/bh](https://github.com/maria-rcks/bh) (`vendor/bh/json.blood`) parses GitHub and git.cafe pull request JSON output in pure Blood.
@@ -66,7 +66,7 @@ No prebuilt macOS binaries are published, and **the maintainer does not own a Ma
 
 Install these tools first:
 
-- Blood `0.0.20` (selected automatically by `toolchain: "0.0.20"` in `package.blood`)
+- Blood `0.0.22` (selected automatically by `toolchain: "0.0.22"` in `package.blood`)
 - Clang `16` or later and `lld` (Xcode Command Line Tools on macOS)
 - On Linux: `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled `x86_64-linux-musl` libc)
 - `git` on `PATH` (for mutating commands, network commands, `ctrl+l` graph, `W` diff, and tests)
@@ -136,7 +136,7 @@ The [0.1.0 benchmark snapshot](docs/bench/results.json) was produced by upstream
 | Git subprocesses over 10 seconds idle | 0 | 38 |
 | Total CPU including git children over 10s idle | 0 ms | 195.1 ms |
 
-On the local Linux `x86_64` build, `bliggity 0.2.0` compiles to a static musl binary of `2,391,024 B` (`2.28 MiB`) with 0 dynamic libraries and `0.091 ms` to `0.159 ms` median `--version` startup (30 runs via Python `subprocess.run`). On the `bliggity` checkout, idle RSS is `3.46 MiB` with `0` `git` subprocesses on load and over 10s idle (`0.0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`.
+On the local Linux `x86_64` build with Blood `0.0.22`, `bliggity` compiles to a static musl binary of `2,442,008 B` (`2.33 MiB`) with 0 dynamic libraries (on Blood `0.0.20`, `v0.2.0` was `2,391,024 B` / `2.28 MiB` with `0.091 ms` to `0.159 ms` median `--version` startup across 30 Python `subprocess.run` runs and `3.46 MiB` idle RSS on the `bliggity` checkout). It keeps `0` `git` subprocesses on load and during idle (`0.0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`.
 
 Reproduce with [docs/bench/README.md](docs/bench/README.md).
 

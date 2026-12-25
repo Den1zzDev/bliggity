@@ -2,6 +2,16 @@
 
 All notable changes to `bliggity` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `bliggity` aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Upgraded Blood toolchain and locked dependencies from `0.0.20` to `0.0.22` (`2,442,008 B` static musl binary, `+50,984 B` vs `0.0.20`, still `22,352 B` under `ziggity 0.77.0-dev`).
+
+### Fixed
+
+- Fixed Arch packaging job in `.github/workflows/release.yml` where `su -s /bin/bash builder -c '...' -- "$PWD" "${PKG_VERSION}"` swallowed `--` and passed `0.2.0` as `$1` (`cd: 0.2.0: No such file or directory`).
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

@@ -38,7 +38,7 @@
 
 ## Blood compiler and packages
 
-`bliggity` targets Blood `0.0.20` and declares 3 direct first-party packages in `package.blood` (locked in `package.lock`):
+`bliggity` targets Blood `0.0.22` and declares 3 direct first-party packages in `package.blood` (locked in `package.lock`):
 
 - `tui` (`pkg/tui`, with transitive `terminal`, `ansi`, `fuzzy`, `ui.doc`, and `ui.tokens`)
 - `git` (`pkg/git`, with transitive `diff` and `walk`)
