@@ -32,7 +32,9 @@ Prebuilt Linux `x86_64` packages ship for Arch, Debian/Ubuntu, RPM distributions
 
 ### Arch Linux (AUR)
 
-The community-maintained [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package (not published by this repository) installs the static release binary, man page, and license files. It currently tracks `0.1.0`:
+[![AUR version](https://img.shields.io/aur/version/bliggity-bin)](https://aur.archlinux.org/packages/bliggity-bin)
+
+The community-maintained [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package (not published by this repository) installs the static release binary, man page, and license files:
 
 ```sh
 paru -S bliggity-bin
