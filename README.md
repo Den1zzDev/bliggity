@@ -32,11 +32,13 @@ Prebuilt Linux `x86_64` packages ship for Arch, Debian/Ubuntu, RPM distributions
 
 ### Arch Linux (AUR)
 
-The [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package installs the static release binary, the man page and the license files:
+The community-maintained [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package (not published by this repository) installs the static release binary, man page, and license files. It currently tracks `0.1.0`:
 
 ```sh
 paru -S bliggity-bin
 ```
+
+Use any other AUR helper (such as `yay`) or clone the AUR repository and run `makepkg -si`.
 
 ### Arch Linux (`.pkg.tar.zst`)
 
