@@ -30,6 +30,14 @@ See [docs/features.md](docs/features.md) for panel-by-panel status and remaining
 
 Prebuilt Linux `x86_64` packages ship for Arch, Debian/Ubuntu, RPM distributions, and portable `.tar.gz`. Windows packages are not available yet.
 
+### Arch Linux (AUR)
+
+The [`bliggity-bin`](https://aur.archlinux.org/packages/bliggity-bin) AUR package installs the static release binary, the man page and the license files:
+
+```sh
+paru -S bliggity-bin
+```
+
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```sh
