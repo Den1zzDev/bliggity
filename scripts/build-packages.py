@@ -49,7 +49,7 @@ DOC_FILES = [
 
 SUMMARY = "Terminal UI for Git written in Blood"
 DESCRIPTION = (
-    "Unofficial fork and rewrite of ziggity in Blood 0.0.22, using\n"
+    "Unofficial fork and rewrite of ziggity in Blood 0.0.25, using\n"
     "maria-rcks/bit for in-process Git reads and maria-rcks/bh for\n"
     "GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary\n"
     "with zero git subprocess forks on load or while idle."
@@ -658,7 +658,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     p.add_argument("--bin", type=Path, default=None, help="Path to built static bliggity binary")
     p.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: dist/packages)")
-    p.add_argument("--version", default="0.3.0")
+    p.add_argument("--version", default="0.3.1")
     p.add_argument("--release", default="1")
     p.add_argument(
         "--targets",

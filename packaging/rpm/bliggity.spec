@@ -3,7 +3,7 @@
 %global _build_id_links none
 
 Name:           bliggity
-Version:        0.3.0
+Version:        0.3.1
 Release:        1%{?dist}
 Summary:        Terminal UI for Git written in Blood
 
@@ -12,7 +12,7 @@ URL:            https://github.com/Den1zzDev/bliggity
 Requires:       git
 
 %description
-Unofficial fork and rewrite of ziggity in Blood 0.0.22, using
+Unofficial fork and rewrite of ziggity in Blood 0.0.25, using
 maria-rcks/bit for in-process Git reads and maria-rcks/bh for
 GitHub and git.cafe pull request JSON parsing. Ships as a static musl binary
 with zero git subprocess forks on load or while idle.
@@ -72,6 +72,10 @@ install -Dm644 %{src_dir}/vendor/ziggity/LICENSE %{buildroot}%{_datadir}/license
 %{_mandir}/man1/bliggity.1*
 
 %changelog
+* Sun Dec 27 2026 Den1zz <deniz@den1zz.dev> - 0.3.1-1
+- 0.3.1: upgrade Blood toolchain and locked pkg/tui dependencies from 0.0.22 to
+  0.0.25.
+
 * Sun Dec 27 2026 Den1zz <deniz@den1zz.dev> - 0.3.0-1
 - 0.3.0: direct ld.lld full-LTO build pipeline (smaller static binary, faster
   first-frame load, lower RSS), unused dependency removal, in-process

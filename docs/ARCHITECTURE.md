@@ -1,6 +1,6 @@
 # Architecture
 
-`bliggity` is a single-binary Blood `0.0.22` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood, and `0.3.0` trimmed unused `git`, `regex`, `diff`, and `walk` dependencies from `package.blood` (leaving `tui` and its 5 transitive `pkg/tui` packages).
+`bliggity` is a single-binary Blood `0.0.25` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood, and `0.3.0` trimmed unused `git`, `regex`, `diff`, and `walk` dependencies from `package.blood` (leaving `tui` and its 5 transitive `pkg/tui` packages).
 
 ## Layer split
 
@@ -76,7 +76,7 @@ On Linux `x86_64`:
 2. `build.sh` strips `@llvm.global_ctors` (matching `maria-rcks/bit/build.sh`) to skip crash-reporter setup on `--version` and startup, blanks `.blood_blame` diagnostic string payloads, folds `@__blood_blame` to `ret void`, and removes `call void @__blood_blame(...)` sites while keeping runtime trap/abort checks intact.
 3. Shards compile in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full -mllvm -mergefunc-use-aliases`.
 4. `build.sh` links directly with `ld.lld` (against `/usr/lib/x86_64-linux-musl` or Zig's cached musl CRT/`libc.a`) using `--lto-O2 -O2 --build-id=none --gc-sections --icf=all -s -z now -z norelro -z noseparate-code -z noexecstack -mllvm -enable-machine-outliner=always -mllvm -enable-merge-functions`, and removes `.eh_frame`, `.eh_frame_hdr`, and `.comment` via `objcopy`. If Zig's `ld.lld` arguments cannot be parsed, it warns on stderr and falls back to `clang -r` + `zig cc`.
-5. On Linux `x86_64` with Blood `0.0.22`, the `0.3.0` static musl binary is `2,039,680 B` (`1.95 MiB`) with 0 dynamic libraries (`-402,328 B` / `-16.5%` vs `0.2.0`'s `2,442,008 B` / `2.33 MiB`).
+5. On Linux `x86_64` with Blood `0.0.25`, the `0.3.1` static musl binary is `2,046,672 B` (`1.95 MiB`) with 0 dynamic libraries (`2,039,680 B` on `0.3.0`/Blood `0.0.22`, `-395,336 B` / `-16.2%` vs `0.2.0`'s `2,442,008 B`). In Blood `0.0.25`, compact 8-byte trap-site records live in `.blood_blame` (referenced by live trap helpers) rather than `.rodata`.
 
 On macOS (`Darwin`):
 

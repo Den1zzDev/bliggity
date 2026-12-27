@@ -1,6 +1,6 @@
 # bliggity
 
-`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.22`. It embeds two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
+`bliggity` is an unofficial fork and rewrite of [simoarpe/ziggity](https://github.com/simoarpe/ziggity) in [Blood](https://github.com/anomalyco/blood) `0.0.25`. It embeds two Blood projects from [maria-rcks](https://github.com/maria-rcks?tab=repositories):
 
 - [maria-rcks/bit](https://github.com/maria-rcks/bit) (`vendor/bit/lib/`) runs Git reads in-process: repository discovery, the object store, packed and loose refs, the index, status diffs, rename detection, commit history, ahead and behind counts, and `xdiff` line diffing with 0 `git` subprocess forks on load or while idle.
 - [maria-rcks/bh](https://github.com/maria-rcks/bh) (`vendor/bh/json.blood`) parses GitHub and git.cafe pull request JSON output in pure Blood.
@@ -10,6 +10,10 @@ Both Blood and `bliggity` are pre-1.0 software. `bliggity` spawns `git` for muta
 > `bliggity` is an independent unofficial fork. It is not affiliated with, endorsed by, or sponsored by Simone Arpe (`ziggity`), `maria-rcks`, or the Blood maintainers.
 
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](LICENSE)
+
+## What is new in 0.3.1
+
+- **Upgraded to Blood `0.0.25`:** bumped `package.blood`, all 6 locked `pkg/tui` packages (`0d07ddcf8972` → `427981f4d5a5`), and `.github/actions/setup-blood/action.yml` (adding `~/.cache/blood/v1/pkgs` caching). Median per-run peak RSS dropped to **`3.37 MiB`** (below `0.1.0`'s `4.88 MiB`) and settled RSS dropped to **`3.36 MiB`**, with static binary size at **`2,046,672 B` (`1.95 MiB`)**. Picks up Blood `0.0.23`–`0.0.25` fixes including the triangular pair loop miscompile fix from `0.0.22`.
 
 ## What is new in 0.3.0
 
@@ -41,19 +45,19 @@ Use any other AUR helper (such as `yay`) or clone the AUR repository and run `ma
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```sh
-sudo pacman -U bliggity-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U bliggity-0.3.1-1-x86_64.pkg.tar.zst
 ```
 
 ### Debian and Ubuntu (`.deb`)
 
 ```sh
-sudo apt install ./bliggity_0.3.0-1_amd64.deb
+sudo apt install ./bliggity_0.3.1-1_amd64.deb
 ```
 
 ### Fedora, RHEL, and openSUSE (`.rpm`)
 
 ```sh
-sudo dnf install ./bliggity-0.3.0-1.x86_64.rpm
+sudo dnf install ./bliggity-0.3.1-1.x86_64.rpm
 ```
 
 ### Portable tarball or local install
@@ -62,7 +66,7 @@ sudo dnf install ./bliggity-0.3.0-1.x86_64.rpm
 ./scripts/install.sh
 ```
 
-`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.3.0` on Linux `x86_64` to download and SHA-256-verify the release tarball.
+`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.3.1` on Linux `x86_64` to download and SHA-256-verify the release tarball.
 
 ### macOS (theoretical, untested)
 
@@ -74,7 +78,7 @@ No prebuilt macOS binaries are published, and **the maintainer does not own a Ma
 
 Install these tools first:
 
-- Blood `0.0.22` (selected automatically by `toolchain: "0.0.22"` in `package.blood`)
+- Blood `0.0.25` (selected automatically by `toolchain: "0.0.25"` in `package.blood`)
 - Clang `16` or later and `lld` (Xcode Command Line Tools on macOS)
 - On Linux: `musl` (`/usr/lib/x86_64-linux-musl`) or `zig` (for its bundled `x86_64-linux-musl` libc)
 - `git` on `PATH` (for mutating commands, network commands, `ctrl+l` graph, `W` diff, and tests)
@@ -90,7 +94,7 @@ cd bliggity
 ./dist/bliggity
 ```
 
-On Linux, `scripts/build-packages.sh` writes `bliggity-0.3.0-linux-x86_64.tar.gz`, `bliggity_0.3.0-1_amd64.deb`, `bliggity-0.3.0-1.x86_64.rpm`, `bliggity-0.3.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. GitHub release assets are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
+On Linux, `scripts/build-packages.sh` writes `bliggity-0.3.1-linux-x86_64.tar.gz`, `bliggity_0.3.1-1_amd64.deb`, `bliggity-0.3.1-1.x86_64.rpm`, `bliggity-0.3.1-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. GitHub release assets are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
 
 Press `?` inside the app for the searchable keybindings overlay. Press `@` for the command log, which starts at `0 git subprocesses spawned!`. Press `q` to quit.
 
@@ -132,20 +136,20 @@ See [docs/AUTH.md](docs/AUTH.md) for details and upstream references studied.
 
 ## Benchmark and performance identity
 
-The [0.3.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`, comparing `bliggity 0.3.0` (Blood `0.0.22`) against the byte-identical `ziggity 0.77.0-dev` binary from the `0.1.0` and `0.2.0` baselines:
+The [0.3.1 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`, comparing `bliggity 0.3.1` (Blood `0.0.25`) against the byte-identical `ziggity 0.77.0-dev` binary from earlier baselines:
 
-| Metric | `bliggity 0.3.0` | `bliggity 0.2.0` | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
+| Metric | `bliggity 0.3.1` (`0.0.25`) | `bliggity 0.3.0` (`0.0.22`) | `bliggity 0.2.0` (`0.0.22`) | `ziggity 0.77.0-dev` |
 | --- | ---: | ---: | ---: | ---: |
-| Binary size | `1.95 MiB` (`2,039,680 B`) | `2.33 MiB` (`2,442,008 B`) | `1.89 MiB` (`1,982,704 B`) | `2.35 MiB` (`2,464,360 B`) |
+| Binary size | `1.95 MiB` (`2,046,672 B`) | `1.95 MiB` (`2,039,680 B`) | `2.33 MiB` (`2,442,008 B`) | `2.35 MiB` (`2,464,360 B`) |
 | Dynamic libraries linked | 0 (static musl) | 0 (static musl) | 0 (static musl) | 0 (static) |
-| Process startup (median of 30) | `0.098 ms` | `0.109 ms` | `0.130 ms` | `0.173 ms` |
+| Process startup (median of 30) | `0.117 ms` | `0.098 ms` | `0.109 ms` | `0.192 ms` |
 | Git subprocesses to load repository | 0 | 0 | 0 | 20 |
-| Resident memory once settled | `3.71 MiB` | `3.86 MiB` | `3.14 MiB` | `11.88 MiB` |
-| Peak resident memory (median of 3 runs) | `6.05 MiB` | `7.39 MiB` | `4.88 MiB` | `13.25 MiB` |
-| Git subprocesses over 10 seconds idle | 0 | 0 | 0 | 38 |
-| Total CPU including git children over 10s idle | `0 ms` | `0 ms` | `0 ms` | `171.9 ms` |
+| Resident memory once settled | `3.36 MiB` | `3.71 MiB` | `3.86 MiB` | `13.11 MiB` |
+| Peak resident memory (median of 3 runs) | `3.37 MiB` | `6.05 MiB` | `7.39 MiB` | `13.11 MiB` |
+| Git subprocesses over 10 seconds idle | 0 | 0 | 0 | 39 |
+| Total CPU including git children over 10s idle | `0 ms` | `0 ms` | `0 ms` | `55.3 ms` |
 
-`bliggity 0.3.0` cuts static binary size by **`-402,328 B` (`-16.5%`)** versus `0.2.0` (now **`-424,680 B` / `-17.2%` smaller** than `ziggity 0.77.0-dev`), lowers peak RSS by **`-1.34 MiB` (`-18.1%`)** and settled RSS by **`-0.15 MiB`**, speeds `--version` startup to **`0.098 ms`**, and keeps `0` `git` subprocesses and `0 ms` CPU while idle.
+`bliggity 0.3.1` (Blood `0.0.25`) stays `16.9%` smaller than `ziggity 0.77.0-dev` (`-417,688 B`), cuts settled RSS to **`3.36 MiB`** and median per-run peak RSS to **`3.37 MiB`** (down from `6.05 MiB` in `0.3.0` and `7.39 MiB` in `0.2.0`), and keeps `0` `git` subprocesses and `0 ms` CPU while idle.
 
 Reproduce with [docs/bench/README.md](docs/bench/README.md).
 

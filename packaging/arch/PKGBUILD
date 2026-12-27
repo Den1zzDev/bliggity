@@ -1,6 +1,6 @@
 # Maintainer: Den1zz <deniz@den1zz.dev>
 pkgname=bliggity
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Terminal UI for Git written in Blood, powered in-process by maria-rcks/bit and maria-rcks/bh"
 arch=('x86_64')
@@ -11,7 +11,7 @@ options=('!strip' '!debug')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
-# To build from source with PKGBUILD, install Blood 0.0.22, clang, lld, and musl or zig.
+# To build from source with PKGBUILD, install Blood 0.0.25, clang, lld, and musl or zig.
 # scripts/build-packages.sh passes a prebuilt static dist/bliggity binary into a staging PKGBUILD.
 build() {
   cd "${srcdir}/${pkgname}-${pkgver}"

@@ -2,6 +2,14 @@
 
 All notable changes to `bliggity` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `bliggity` aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-27
+
+### Changed
+
+- Upgraded Blood toolchain and all 6 locked `pkg/tui` dependencies from `0.0.22` (`0d07ddcf8972`) to `0.0.25` (`427981f4d5a5`) in `package.blood`, `package.lock`, and `.github/actions/setup-blood/action.yml` (including caching `~/.cache/blood/v1/pkgs` for Blood `0.0.23+` default stores).
+- Blood `0.0.25` keeps `0` `git` subprocesses on load and idle, cuts settled RSS from `3.71 MiB` to **`3.36 MiB`** and median per-run peak RSS from `6.05 MiB` to **`3.37 MiB`** (`-44.3%` vs `0.3.0`, beating `0.1.0`'s `4.88 MiB`), with static binary size at `2,046,672 B` (`1.95 MiB`, `+6,992 B` vs `0.3.0`, **`-417,688 B` / `-16.9%` smaller than `ziggity 0.77.0-dev`**).
+- Picks up Blood `0.0.23`–`0.0.25` compiler fixes (triangular pair loop miscompile fix from `0.0.22`, cold trap-section globals moved out of `.rodata` into `.blood_blame`, `view_escapes` and ownership check fixes).
+
 ## [0.3.0] - 2026-12-27
 
 A major correctness, security, responsiveness, UX, and binary-size release on Blood `0.0.22`. Static binary size dropped **`-402,328 B` (`-16.5%`)** versus `0.2.0` (`2,039,680 B` / `1.95 MiB` vs `2,442,008 B` / `2.33 MiB`, and **`-424,680 B` / `-17.2%` smaller than `ziggity 0.77.0-dev`**), median per-run peak RSS dropped **`-1.34 MiB` (`-18.1%`, `7.39 -> 6.05 MiB`)**, settled RSS dropped **`-0.15 MiB` (`3.86 -> 3.71 MiB`)**, `--version` startup improved to **`0.098 ms`** median, and PTY first-frame load latency improved from `3.93 ms` to **`2.58 ms`** (`-34.4%`).

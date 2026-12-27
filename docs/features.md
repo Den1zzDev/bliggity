@@ -1,6 +1,6 @@
 # Features
 
-Panel-by-panel status of `bliggity 0.3.0`, marking what works, what is partial, and what is still missing compared to upstream `ziggity`, `lazygit`, and `gitui`.
+Panel-by-panel status of `bliggity 0.3.1`, marking what works, what is partial, and what is still missing compared to upstream `ziggity`, `lazygit`, and `gitui`.
 
 ## Status panel (`1`)
 

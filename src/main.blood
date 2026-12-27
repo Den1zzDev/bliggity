@@ -1,7 +1,7 @@
 /// bliggity, a terminal UI for Git written in Blood using maria-rcks/bit and maria-rcks/bh.
 namespace bliggity
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.3.1"
 
 const HELP_TEXT: str = """
 bliggity, a terminal UI for Git in Blood

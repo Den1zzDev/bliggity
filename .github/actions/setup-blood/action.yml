@@ -1,11 +1,11 @@
-name: Setup Blood 0.0.22
-description: Install pinned Blood 0.0.22 (SHA-256 verified) with toolchain and package caching.
+name: Setup Blood 0.0.25
+description: Install pinned Blood 0.0.25 (SHA-256 verified) with toolchain and package caching.
 
 inputs:
   version:
     description: Blood toolchain version
     required: false
-    default: "0.0.22"
+    default: "0.0.25"
 
 runs:
   using: composite
@@ -40,6 +40,7 @@ runs:
       with:
         path: |
           ~/.blood/pkgs
+          ~/.cache/blood/v1/pkgs
           .blood/pkgs
         key: blood-pkgs-${{ runner.os }}-${{ inputs.version }}-${{ hashFiles('package.lock') }}
         restore-keys: |

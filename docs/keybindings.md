@@ -1,6 +1,6 @@
 # Keybindings
 
-Every active binding in `bliggity 0.3.0` across keyboard, modals, and mouse events. Press `?` inside the app for the dynamic, scrollable, filterable overlay (which reflects `key.<action>` remaps and `command.<key>` custom commands).
+Every active binding in `bliggity 0.3.1` across keyboard, modals, and mouse events. Press `?` inside the app for the dynamic, scrollable, filterable overlay (which reflects `key.<action>` remaps and `command.<key>` custom commands).
 
 ## Global
 

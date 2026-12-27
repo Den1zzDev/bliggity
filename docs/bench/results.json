@@ -2,23 +2,23 @@
   "repo": "simoarpe/ziggity@e0d7f269afa0fd2df6a10750a8b71ba21502bded",
   "window_seconds": 10.0,
   "reps": 3,
-  "ziggity_version": "0.3.0",
+  "ziggity_version": "0.3.1",
   "lazygit_version": "0.77.0",
   "ziggity": {
     "path": "dist/bliggity",
-    "size_bytes": 2039680,
+    "size_bytes": 2046672,
     "libs": null,
     "startup": {
-      "median_ms": 0.09802449994822382,
-      "min_ms": 0.09103100001084385,
-      "p90_ms": 0.12010600039502606,
+      "median_ms": 0.11679349995574739,
+      "min_ms": 0.10044800001196563,
+      "p90_ms": 0.1619030003894295,
       "n": 30
     },
     "runs": [
       {
         "ran_full_window": true,
-        "rss_settled_mib": 3.6953125,
-        "rss_peak_mib": 4.73046875,
+        "rss_settled_mib": 3.36328125,
+        "rss_peak_mib": 4.53125,
         "cpu_self_sec": 0.0,
         "cpu_git_sec": 0,
         "git_procs_window": 0,
@@ -27,8 +27,8 @@
       },
       {
         "ran_full_window": true,
-        "rss_settled_mib": 3.7109375,
-        "rss_peak_mib": 7.015625,
+        "rss_settled_mib": 3.3671875,
+        "rss_peak_mib": 3.3671875,
         "cpu_self_sec": 0.0,
         "cpu_git_sec": 0,
         "git_procs_window": 0,
@@ -37,8 +37,8 @@
       },
       {
         "ran_full_window": true,
-        "rss_settled_mib": 3.7109375,
-        "rss_peak_mib": 6.05078125,
+        "rss_settled_mib": 3.36328125,
+        "rss_peak_mib": 3.36328125,
         "cpu_self_sec": 0.0,
         "cpu_git_sec": 0,
         "git_procs_window": 0,
@@ -47,8 +47,8 @@
       }
     ],
     "agg": {
-      "rss_settled_mib": 3.7109375,
-      "rss_peak_mib": 6.05078125,
+      "rss_settled_mib": 3.36328125,
+      "rss_peak_mib": 3.3671875,
       "cpu_self_sec": 0.0,
       "cpu_git_sec": 0,
       "cpu_total_sec": 0,
@@ -68,57 +68,57 @@
     "size_bytes": 2464360,
     "libs": null,
     "startup": {
-      "median_ms": 0.17290549999415816,
-      "min_ms": 0.159449999955541,
-      "p90_ms": 0.20246099984433386,
+      "median_ms": 0.19244500003878784,
+      "min_ms": 0.17046899984052288,
+      "p90_ms": 0.2856650003195682,
       "n": 30
     },
     "runs": [
       {
         "ran_full_window": true,
-        "rss_settled_mib": 11.8828125,
-        "rss_peak_mib": 13.25,
+        "rss_settled_mib": 13.11328125,
+        "rss_peak_mib": 13.11328125,
         "cpu_self_sec": 0.0,
-        "cpu_git_sec": 0.171932,
-        "git_procs_window": 38,
-        "peak_parallel_git": 9,
+        "cpu_git_sec": 0.059009,
+        "git_procs_window": 39,
+        "peak_parallel_git": 8,
         "timeline": []
       },
       {
         "ran_full_window": true,
-        "rss_settled_mib": 11.8203125,
-        "rss_peak_mib": 11.8203125,
+        "rss_settled_mib": 11.2578125,
+        "rss_peak_mib": 11.2578125,
         "cpu_self_sec": 0.0,
-        "cpu_git_sec": 0.168264,
-        "git_procs_window": 38,
-        "peak_parallel_git": 6,
+        "cpu_git_sec": 0.051338,
+        "git_procs_window": 37,
+        "peak_parallel_git": 7,
         "timeline": []
       },
       {
         "ran_full_window": true,
-        "rss_settled_mib": 13.8984375,
-        "rss_peak_mib": 15.21484375,
+        "rss_settled_mib": 15.2734375,
+        "rss_peak_mib": 17.140625,
         "cpu_self_sec": 0.0,
-        "cpu_git_sec": 0.179028,
-        "git_procs_window": 38,
-        "peak_parallel_git": 6,
+        "cpu_git_sec": 0.055316000000000004,
+        "git_procs_window": 40,
+        "peak_parallel_git": 7,
         "timeline": []
       }
     ],
     "agg": {
-      "rss_settled_mib": 11.8828125,
-      "rss_peak_mib": 13.25,
+      "rss_settled_mib": 13.11328125,
+      "rss_peak_mib": 13.11328125,
       "cpu_self_sec": 0.0,
-      "cpu_git_sec": 0.171932,
-      "cpu_total_sec": 0.171932,
-      "git_procs_window": 38,
-      "peak_parallel_git": 6,
+      "cpu_git_sec": 0.055316000000000004,
+      "cpu_total_sec": 0.055316000000000004,
+      "git_procs_window": 39,
+      "peak_parallel_git": 7,
       "git_procs_to_load": 20,
       "fetch_during_load": 0,
       "fetch_offset_ms": [
-        3047.4,
-        3046.3,
-        3046.4
+        3046.7,
+        3045.7,
+        3046.0
       ]
     }
   }
