@@ -60,9 +60,11 @@ pub fn diff_bytes_in_process(path: str, old_bytes: [u8], new_bytes: [u8], contex
 /// Same as `diff_bytes_in_process`, with explicit old/new file existence flags.
 pub fn diff_bytes_with_mode(path: str, old_bytes: [u8], new_bytes: [u8], context_lines: u64, is_new_file: bool, is_deleted_file: bool) -> ParsedDiff {
     let result = ParsedDiff { is_new_file, is_deleted_file }
-    let hdr_diff = "diff --git a/$path b/$path"
-    let hdr_old = if is_new_file { "--- /dev/null" } else { "--- a/$path" }
-    let hdr_new = if is_deleted_file { "+++ /dev/null" } else { "+++ b/$path" }
+    let qa = quote_diff_path("a/", path)
+    let qb = quote_diff_path("b/", path)
+    let hdr_diff = "diff --git $qa $qb"
+    let hdr_old = if is_new_file { "--- /dev/null" } else { "--- $qa" }
+    let hdr_new = if is_deleted_file { "+++ /dev/null" } else { "+++ $qb" }
     result.header_lines.push(hdr_diff.clone())
     if is_new_file { result.header_lines.push("new file mode 100644") }
     if is_deleted_file { result.header_lines.push("deleted file mode 100644") }
@@ -409,8 +411,8 @@ pub fn build_line_patch_bytes(d: ParsedDiff, line_idx: u64, reverse: bool) -> Op
             out.push_byte('\n')
         }
     }
-    let os = if old_cnt == 0 { 0u64 } else { h.old_start }
-    let ns = if new_cnt == 0 { 0u64 } else { h.new_start }
+    let os = if old_cnt == 0 { 0u64 } else if h.old_start == 0 { 1u64 } else { h.old_start }
+    let ns = if new_cnt == 0 { 0u64 } else if h.new_start == 0 { 1u64 } else { h.new_start }
     out.push_str("@@ -$os,$old_cnt +$ns,$new_cnt @@\n")
     out.push_bytes(body.view_of())
     .Some(std.bytes.Bytes.into_vec(move out))
@@ -418,6 +420,9 @@ pub fn build_line_patch_bytes(d: ParsedDiff, line_idx: u64, reverse: bool) -> Op
 
 priv fn extract_new_file_path(headers: [str]) -> str {
     for hl in headers {
+        if hl.starts_with("+++ \"b/") && hl.ends_with("\"") && hl.len() > 8 {
+            return hl[7..hl.len() - 1].clone()
+        }
         if hl.starts_with("+++ b/") {
             return hl[6..hl.len()].clone()
         }
@@ -509,6 +514,38 @@ priv fn trim_cr(line: [u8]) -> [u8] {
     } else {
         line
     }
+}
+
+priv fn quote_diff_path(prefix: str, path: str) -> str {
+    let b: [u8] = path
+    let needs_quote = false
+    for c in b {
+        if c == '"' || c == '\\' || c < 32 || c >= 127 {
+            needs_quote = true
+            break
+        }
+    }
+    if !needs_quote { return "$prefix$path" }
+    let out = std.bytes.Bytes.with_capacity(prefix.len() + b.len + 4)
+    out.push_byte('"')
+    out.push_str(prefix)
+    for c in b {
+        if c == '"' { out.push_str("\\\"") }
+        else if c == '\\' { out.push_str("\\\\") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\r' { out.push_str("\\r") }
+        else if c < 32 || c >= 127 {
+            out.push_byte('\\')
+            out.push_byte('0' + ((c >> 6) & 7))
+            out.push_byte('0' + ((c >> 3) & 7))
+            out.push_byte('0' + (c & 7))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "$prefix$path"
 }
 
 priv fn safe_utf8(b: [u8]) -> str {

@@ -3,7 +3,7 @@
 %global _build_id_links none
 
 Name:           bliggity
-Version:        0.2.0
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Terminal UI for Git written in Blood
 
@@ -72,6 +72,17 @@ install -Dm644 %{src_dir}/vendor/ziggity/LICENSE %{buildroot}%{_datadir}/license
 %{_mandir}/man1/bliggity.1*
 
 %changelog
+* Sun Dec 27 2026 Den1zz <deniz@den1zz.dev> - 0.3.0-1
+- 0.3.0: direct ld.lld full-LTO build pipeline (smaller static binary, faster
+  first-frame load, lower RSS), unused dependency removal, in-process
+  log_order and merge-base-aware unpushed commits, read_blob_capped, raw-byte
+  O_NOFOLLOW unlink, shell-free gh token login, non-blocking mutations and
+  hooks, responsive modals, dynamic Help overlay, CommandLog output viewer,
+  per-lane DAG colors, PrState-colored badges, CLI -C/PATH support, nested
+  .gitignore/exclude support, XDG atomic recent repos, OSC 52 cap and
+  tmux/screen passthrough, CRLF conflict preservation, shift+ keybinding
+  enforcement, staging drag-to-copy fixes, and 26 tests.
+
 * Fri Dec 25 2026 Den1zz <deniz@den1zz.dev> - 0.2.0-1
 - 0.2.0: interactive rebase execution, per-block conflict resolver, operation
   continue/abort, background worker thread, UTF-8/paste input, raw non-UTF-8

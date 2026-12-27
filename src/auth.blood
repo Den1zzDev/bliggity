@@ -171,11 +171,19 @@ pub fn parse_forge_remote(url: str) -> Option<ForgeRepo> {
         if !seg.is_empty() { clean.push(seg.clone()) }
     }
     if clean.len() < 2 { return .None }
-    let owner = clean[0].clone()
-    let repo = clean[clean.len() - 1].clone()
-    if !is_valid_slug(owner) || !is_valid_slug(repo) { return .None }
     let is_github = host.eq("github.com") || host.ends_with(".ghe.com")
     let is_gitcafe = host.eq("git.cafe") || host.ends_with(".git.cafe")
+    // Only git.cafe supports nested subgroup paths; GitHub strictly allows owner/repo.
+    if is_github && clean.len() != 2 { return .None }
+    let repo = clean[clean.len() - 1].clone()
+    let owner_parts: Vec<str> = []
+    for i in 0..(clean.len() - 1) {
+        let seg = clean[i].clone()
+        if !is_valid_slug(seg) { return .None }
+        owner_parts.push(seg)
+    }
+    let owner = std.text.join(owner_parts, "/")
+    if owner.is_empty() || !is_valid_slug(repo) { return .None }
     if is_github {
         return .Some(ForgeRepo {
             kind: FORGE_GITHUB,
@@ -220,9 +228,12 @@ pub fn command_exists(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     for dir in path.split(":") {
         if dir.is_empty() { continue }
         let p = "$dir/$name"
-        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.lstat(p)?) } catch { std.sys.IoError { .. } => .None }
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(p)?) } catch { std.sys.IoError { .. } => .None }
         if st_opt is .Some(st) {
-            if !(st.kind is .Dir) { return true }
+            let mode = st.mode.to_u32()
+            let is_reg = (mode & 0o170000u32) == 0o100000u32
+            let is_exec = (mode & 0o111u32) != 0
+            if is_reg && is_exec { return true }
         }
     }
     false
@@ -257,6 +268,7 @@ pub fn auth_status_job(mut app: App, f: ForgeRepo) -> BgJob {
         cwd: app.summary.root.clone(),
         label: "${f.cli} auth status",
         timeout_ms: 10_000,
+        repo_gen: app.repo_gen,
         context: "Login status: ${f.host}",
     }
 }
@@ -268,18 +280,18 @@ pub fn auth_login_job(mut app: App, f: ForgeRepo, token: str) -> Option<BgJob> n
     }
     app.job_counter += 1
     if f.kind == FORGE_GITHUB && command_exists("gh") {
-        let host_q = shell_quote(f.host)
-        let script = "gh auth login --with-token --hostname $host_q && gh auth setup-git --hostname $host_q"
+        // Explicit argv (no shell); finish_bg_job chains `gh auth setup-git --hostname <host>`.
         return .Some(BgJob {
             id: app.job_counter,
             kind: BG_AUTH_OUTPUT,
-            program: "sh",
-            args: ["-c", script],
+            program: "gh",
+            args: ["auth", "login", "--with-token", "--hostname", f.host.clone()],
             cwd: app.summary.root.clone(),
             label: "gh auth login --with-token",
             stdin_data: "$clean_tok\n",
             timeout_ms: 60_000,
-            context: "auth: GitHub token login",
+            repo_gen: app.repo_gen,
+            context: "auth:setup-git:${f.host}",
         })
     }
     let user = if f.kind == FORGE_GITHUB { "x-access-token" } else { "x-token" }
@@ -292,6 +304,7 @@ pub fn auth_login_job(mut app: App, f: ForgeRepo, token: str) -> Option<BgJob> n
         label: "git credential approve",
         stdin_data: "protocol=https\nhost=${f.host}\nusername=$user\npassword=$clean_tok\n\n",
         timeout_ms: 15_000,
+        repo_gen: app.repo_gen,
         context: "auth: stored Git credential for ${f.host}",
     })
 }
@@ -437,24 +450,31 @@ pub fn App.request_pr_status(mut app: App) needs { std.os.Libc, lib.ReadSys, lib
             id: app.job_counter,
             kind: BG_PR_GITHUB,
             program: "gh",
-            args: ["pr", "list", "--state", "all", "--limit", "50", "--json", "number,title,headRefName,state,isDraft,isCrossRepository,url"],
+            args: ["pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,state,isDraft,isCrossRepository,url"],
             cwd: app.summary.root.clone(),
             label: "gh pr list",
             timeout_ms: 15_000,
+            repo_gen: app.repo_gen,
             context: f.host.clone(),
         }
         app.dispatch_job(move job)
     } else if f.kind == FORGE_GITCAFE {
-        if !command_exists("cafe") || !is_valid_slug(f.owner) || !is_valid_slug(f.repo) { return }
+        let owner_segs = f.owner.split("/")
+        let owner_ok = owner_segs.len() > 0
+        for seg in owner_segs {
+            if !is_valid_slug(seg) { owner_ok = false }
+        }
+        if !command_exists("cafe") || !owner_ok || !is_valid_slug(f.repo) { return }
         app.job_counter += 1
         let job = BgJob {
             id: app.job_counter,
             kind: BG_PR_GITCAFE,
             program: "cafe",
-            args: ["api", "/repos/${f.owner}/${f.repo}/pulls?limit=50"],
+            args: ["api", "/repos/${f.owner}/${f.repo}/pulls?limit=100"],
             cwd: app.summary.root.clone(),
             label: "cafe api pulls",
             timeout_ms: 15_000,
+            repo_gen: app.repo_gen,
             context: f.api_prefix.clone(),
         }
         app.dispatch_job(move job)
@@ -478,7 +498,7 @@ pub fn App.open_branch_pr(mut app: App) needs { std.sys.Env, std.sys.Process } {
         let fallback = if f.kind == FORGE_GITHUB {
             "https://${f.host}/${f.owner}/${f.repo}/compare/$encoded_branch?expand=1"
         } else {
-            "https://${f.host}/${f.owner}/${f.repo}"
+            "https://${f.host}/${f.owner}/${f.repo}/tree/$encoded_branch"
         }
         if open_url_browser(fallback) {
             app.set_toast("Opened ${f.host} page for ${b.name}", false)

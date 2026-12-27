@@ -40,8 +40,8 @@ if [ "$lint_rc" -gt 1 ]; then
   echo "blood lint exited unexpectedly with status $lint_rc" >&2
   exit 1
 fi
-if echo "$lint_out" | grep -qE '^src/.*: error'; then
-  echo "blood lint reported errors in src/" >&2
+if echo "$lint_out" | grep -qE ': error(\[|:)'; then
+  echo "blood lint reported errors" >&2
   exit 1
 fi
 
@@ -84,6 +84,20 @@ if [ "$rc_bogus" -ne 2 ]; then
 fi
 if [ "$rc_norepo" -ne 1 ]; then
   echo "expected exit 1 outside git repo, got $rc_norepo" >&2
+  exit 1
+fi
+set +e
+./dist/bliggity -C "$empty_dir" >/dev/null 2>&1
+rc_cflag=$?
+./dist/bliggity "$empty_dir" >/dev/null 2>&1
+rc_pos=$?
+set -e
+if [ "$rc_cflag" -ne 1 ]; then
+  echo "expected exit 1 for -C outside git repo, got $rc_cflag" >&2
+  exit 1
+fi
+if [ "$rc_pos" -ne 1 ]; then
+  echo "expected exit 1 for positional path outside git repo, got $rc_pos" >&2
   exit 1
 fi
 helper_dir=$(mktemp -d)

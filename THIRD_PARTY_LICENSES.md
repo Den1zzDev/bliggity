@@ -38,10 +38,8 @@
 
 ## Blood compiler and packages
 
-`bliggity` targets Blood `0.0.22` and declares 3 direct first-party packages in `package.blood` (locked in `package.lock`):
+`bliggity` targets Blood `0.0.22` and declares 1 direct first-party package in `package.blood` (6 locked packages in `package.lock`):
 
 - `tui` (`pkg/tui`, with transitive `terminal`, `ansi`, `fuzzy`, `ui.doc`, and `ui.tokens`)
-- `git` (`pkg/git`, with transitive `diff` and `walk`)
-- `regex` (`pkg/regex`)
 
 This summary is not legal advice. Check the license files under `vendor/` and your installed Blood toolchain before redistributing builds.

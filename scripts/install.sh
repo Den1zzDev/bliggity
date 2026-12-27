@@ -4,7 +4,7 @@
 #   ./scripts/install.sh                    # installs dist/bliggity (builds it if missing)
 #   PREFIX=/usr/local sudo ./scripts/install.sh
 #   ./scripts/install.sh --from-bin /path/to/bliggity
-#   ./scripts/install.sh --from-release [v0.2.0]
+#   ./scripts/install.sh --from-release [v0.3.0]
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

@@ -658,7 +658,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     p.add_argument("--bin", type=Path, default=None, help="Path to built static bliggity binary")
     p.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: dist/packages)")
-    p.add_argument("--version", default="0.2.0")
+    p.add_argument("--version", default="0.3.0")
     p.add_argument("--release", default="1")
     p.add_argument(
         "--targets",

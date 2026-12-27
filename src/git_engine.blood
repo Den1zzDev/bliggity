@@ -31,7 +31,7 @@ pub fn is_git_repo() -> bool needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.
 }
 
 /// Loads a full repository snapshot completely in-process via `maria-rcks/bit` (`0` git forks!).
-pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { lib.Pass } {
+pub fn load_snapshot_in_process(commit_limit: u64 = 120, log_order: LogOrder = .Date) -> RepoSnapshot needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { lib.Pass } {
     let repo = lib.open_repo()?
     let snap = RepoSnapshot {}
     let root = repo.root.clone()
@@ -90,9 +90,16 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         .Some(u) => try { lib.read_ref(repo, packed, u)? } catch { lib.Pass {} => .None },
         .None => .None,
     }
+    // Open History once and reuse across HEAD + every local branch ahead/behind check.
+    let hist_ready = true
+    let hist = lib.open_history(repo) catch {
+        lib.Pass {} => {
+            hist_ready = false
+            lib.History { commits: [], flags: [], index: Map.new(), shallow: Set.new(), hidden: Set.new(), ahead: lib.Ahead.new() }
+        }
+    }
     if head_oid_opt is .Some(h_id) {
-        if upstream_oid_opt is .Some(u_id) {
-            let hist = lib.open_history(repo)?
+        if upstream_oid_opt is .Some(u_id) && hist_ready {
             let (ah, bh) = try {
                 lib.ahead_behind(mut store, mut hist, h_id, u_id)?
             } catch {
@@ -119,7 +126,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
     match move index_opt {
         .Some(ix) => {
         // Detect conflicted entries (stage > 0) and collect tracked paths
-        let seen_conflict: Set<str> = Set.new()
+        let seen_conflict: Set<Vec<u8>> = Set.new()
         for ei in 0..ix.entries.len() {
             let e = ix.entries[ei]
             let name_bytes = ix.name(ei)
@@ -127,8 +134,8 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
             let p = std.text.from_utf8_lossy(name_bytes)
             let raw_p = bytes_vec(name_bytes)
             tracked_paths.insert(p.clone())
-            if e.stage != 0 && !seen_conflict.contains(p) {
-                seen_conflict.insert(p.clone())
+            if e.stage != 0 && !seen_conflict.contains(raw_p) {
+                seen_conflict.insert(raw_p.clone())
                 conflict_count += 1
                 files.push(FileStatus {
                     path: p,
@@ -143,9 +150,9 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
             }
         }
 
-        let file_map: Map<str, u64> = Map.new()
+        let file_map: Map<Vec<u8>, u64> = Map.new()
         for fi in 0..files.len() {
-            file_map.insert(files[fi].path.clone(), fi)
+            file_map.insert(files[fi].raw_path.clone(), fi)
         }
 
         // Staged changes: HEAD tree vs index
@@ -163,14 +170,16 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
             // Unborn HEAD: every stage-0 index entry is newly added.
             for ei in 0..ix.entries.len() {
                 if ix.entries[ei].stage != 0 { continue }
-                if !is_safe_repo_rel_bytes(ix.name(ei)) { continue }
-                let p = std.text.from_utf8_lossy(ix.name(ei))
-                if file_map.contains(p) { continue }
+                let nb = ix.name(ei)
+                if !is_safe_repo_rel_bytes(nb) { continue }
+                let raw_p = bytes_vec(nb)
+                if file_map.contains(raw_p) { continue }
+                let p = std.text.from_utf8_lossy(nb)
                 let idx = files.len()
-                file_map.insert(p.clone(), idx)
+                file_map.insert(raw_p.clone(), idx)
                 files.push(FileStatus {
                     path: p,
-                    raw_path: bytes_vec(ix.name(ei)),
+                    raw_path: raw_p,
                     index_code: 'A',
                     worktree_code: ' ',
                     has_staged: true,
@@ -184,13 +193,14 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
 
         for i in 0..staged.list.len() {
             let ch = staged.list[i]
-            let p = std.text.from_utf8_lossy(staged.name(i))
-            let raw_p = bytes_vec(staged.name(i))
-            if seen_conflict.contains(p) { continue }
+            let nb = staged.name(i)
+            let raw_p = bytes_vec(nb)
+            if seen_conflict.contains(raw_p) { continue }
+            let p = std.text.from_utf8_lossy(nb)
             let code: u8 = if ch.score > 0 { 'R' } else if ch.old.mode == 0 { 'A' } else if ch.new.mode == 0 { 'D' } else { 'M' }
             let prev: Option<str> = if ch.score > 0 { .Some(std.text.from_utf8_lossy(staged.old_name(i))) } else { .None }
             let idx = files.len()
-            file_map.insert(p.clone(), idx)
+            file_map.insert(raw_p.clone(), idx)
             files.push(FileStatus {
                 path: p,
                 raw_path: raw_p,
@@ -223,11 +233,12 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         }
         for i in 0..disk.list.len() {
             let ch = disk.list[i]
-            let p = std.text.from_utf8_lossy(disk.name(i))
-            let raw_p = bytes_vec(disk.name(i))
-            if seen_conflict.contains(p) { continue }
+            let nb = disk.name(i)
+            let raw_p = bytes_vec(nb)
+            if seen_conflict.contains(raw_p) { continue }
+            let p = std.text.from_utf8_lossy(nb)
             let code: u8 = if ch.new.mode == 0 { 'D' } else { 'M' }
-            if file_map.lookup(p) is .Some(fi) {
+            if file_map.lookup(raw_p) is .Some(fi) {
                 files[fi].worktree_code = code
                 files[fi].has_unstaged = true
                 if files[fi].raw_path.len() == 0 { files[fi].raw_path = raw_p }
@@ -235,7 +246,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
                 unstaged_count += 1
             } else {
                 let idx = files.len()
-                file_map.insert(p.clone(), idx)
+                file_map.insert(raw_p.clone(), idx)
                 files.push(FileStatus {
                     path: p,
                     raw_path: raw_p,
@@ -254,10 +265,11 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         .None => (),
     }
 
-    // Untracked files scan respecting .gitignore patterns
-    let ignored = load_ignore_patterns(root)
+    // Untracked files scan respecting root + nested .gitignore, .git/info/exclude, core.excludesFile, and !negations
+    let ignore_rules = load_ignore_rules(root, repo.common, repo.config)
     let untracked: Vec<str> = []
-    scan_untracked(root, "", tracked_paths, ignored, mut untracked, 500)
+    let untracked_truncated = false
+    scan_untracked(root, "", tracked_paths, ignore_rules, mut untracked, 500, mut untracked_truncated)
     for up in untracked {
         untracked_count += 1
         files.push(FileStatus {
@@ -300,9 +312,8 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
                 if is_cur {
                     ah = head_ahead
                     bh = head_behind
-                } else if r.id != uid {
-                    let h2 = try { lib.open_history(repo)? } catch { lib.Pass {} => lib.History { commits: [], flags: [], index: Map.new(), shallow: Set.new(), hidden: Set.new(), ahead: lib.Ahead.new() } }
-                    let (a2, b2) = try { lib.ahead_behind(mut store, mut h2, r.id, uid)? } catch { lib.Pass {} => (0u64, 0u64) }
+                } else if r.id != uid && hist_ready {
+                    let (a2, b2) = try { lib.ahead_behind(mut store, mut hist, r.id, uid)? } catch { lib.Pass {} => (0u64, 0u64) }
                     ah = a2
                     bh = b2
                 }
@@ -356,7 +367,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         }
     }
     let commits = match head_oid_opt {
-        .Some(h_id) => walk_commits(mut store, h_id, commit_limit, ref_decorations, unpushed_set),
+        .Some(h_id) => walk_commits(mut store, h_id, commit_limit, ref_decorations, unpushed_set, log_order),
         .None => [],
     }
 
@@ -377,6 +388,7 @@ pub fn load_snapshot_in_process(commit_limit: u64 = 120) -> RepoSnapshot needs {
         staged_count,
         unstaged_count,
         untracked_count,
+        untracked_truncated,
         conflict_count,
         engine: "bit",
     }
@@ -585,25 +597,86 @@ pub fn read_repo_file_nofollow(repo_root: str, rel_path: str, max_bytes: u64) ->
     read_fd_regular(fraw, max_bytes)
 }
 
-/// Writes `data` to a new `O_CREAT | O_EXCL` `0600` temp file inside `git_dir`.
+/// Unlinks a regular file inside `repo_root` (raw bytes, non-UTF-8 safe) without following symlinks.
+pub fn unlink_repo_file_nofollow(repo_root: str, raw_rel: [u8]) -> bool needs { std.os.Libc } {
+    if !is_safe_repo_rel_bytes(raw_rel) { return false }
+    let parts: Vec<Vec<u8>> = []
+    let start: u64 = 0
+    for i in 0..=raw_rel.len {
+        if i == raw_rel.len || raw_rel[i] == '/' {
+            if i > start { parts.push(bytes_vec(raw_rel[start..i])) }
+            start = i + 1
+        }
+    }
+    if parts.len() == 0 { return false }
+    let dir_flags = std.os.O_RDONLY | std.os.o_directory() | std.os.o_nofollow() | std.os.O_CLOEXEC
+    let root_raw = std.os.Libc.open(repo_root, dir_flags, 0) catch { std.os.Errno { .. } => return false }
+    let dfd = std.os.DirFd.from_raw(root_raw)
+    let i: u64 = 0
+    while i + 1 < parts.len() {
+        let next = dfd.open_dir_at_nofollow_bytes(parts[i].view_of()) catch {
+            std.os.Errno { .. } => {
+                std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+                return false
+            }
+        }
+        std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+        dfd = next
+        i += 1
+    }
+    let leaf = parts[parts.len() - 1].view_of()
+    let probe_flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let pfd = dfd.open_at_bytes(leaf, probe_flags, 0) catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+            return false
+        }
+    }
+    let st = pfd.fstat() catch {
+        std.os.Errno { .. } => {
+            std.os.close_quiet(move pfd)
+            std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+            return false
+        }
+    }
+    std.os.close_quiet(move pfd)
+    if (std.sys.stat_mode(st).to_u32() & 0o170000u32) != 0o100000u32 {
+        std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+        return false
+    }
+    let ok = try {
+        dfd.unlink_at_bytes(leaf, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    std.os.close_quiet(std.os.from_raw(std.os.DirFd.into_raw(move dfd)))
+    ok
+}
+
+/// Writes `data` to a new `O_CREAT | O_EXCL` `0600` temp file inside `git_dir`, retrying on collision.
 pub fn write_private_temp(git_dir: str, prefix: str, suffix: str, data: [u8]) -> Option<str> needs { std.os.Libc } {
-    let tmp_path = "$git_dir/${prefix}${suffix}.tmp"
-    let fd_raw = std.os.Libc.open(tmp_path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 384) catch {
-        std.os.Errno { .. } => return .None,
+    for attempt in 0..8 {
+        let extra = if attempt == 0 { "" } else { "_$attempt" }
+        let tmp_path = "$git_dir/${prefix}${suffix}${extra}.tmp"
+        let fd_raw = std.os.Libc.open(tmp_path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 384) catch {
+            std.os.Errno { .. } => continue,
+        }
+        let off: u64 = 0
+        let ok = true
+        while off < data.len {
+            let n = std.os.Libc.write(fd_raw, data[off..data.len]) catch { std.os.Errno { .. } => { ok = false; break } }
+            if n <= 0 { ok = false; break }
+            off += n.to_u64()
+        }
+        std.os.close_quiet(std.os.from_raw(fd_raw))
+        if !ok || off != data.len {
+            let _ = std.os.unlink_bytes_quiet(tmp_path)
+            return .None
+        }
+        return .Some(tmp_path)
     }
-    let off: u64 = 0
-    let ok = true
-    while off < data.len {
-        let n = std.os.Libc.write(fd_raw, data[off..data.len]) catch { std.os.Errno { .. } => { ok = false; break } }
-        if n <= 0 { ok = false; break }
-        off += n.to_u64()
-    }
-    std.os.close_quiet(std.os.from_raw(fd_raw))
-    if !ok || off != data.len {
-        let _ = std.os.unlink_bytes_quiet(tmp_path)
-        return .None
-    }
-    .Some(tmp_path)
+    .None
 }
 
 /// Reads disk file contents safely without following symlinks; returns symlink/special/size notes directly.
@@ -642,12 +715,12 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
         out.lines.push(DiffLine { kind: .Note, text: "Unsafe repository path refused" })
         return out
     }
+    if looks_binary_path(path) {
+        let out = ParsedDiff { is_new_file: untracked }
+        out.lines.push(DiffLine { kind: .Note, text: "Binary file $path" })
+        return out
+    }
     if untracked {
-        if looks_binary_path(path) {
-            let out = ParsedDiff { is_new_file: true }
-            out.lines.push(DiffLine { kind: .Note, text: "Binary file $path" })
-            return out
-        }
         let repo = lib.open_repo() catch { lib.Pass {} => return ParsedDiff { is_new_file: true } }
         let (content, _, note) = read_disk_preview_safe(repo.root, path)
         if !note.is_empty() {
@@ -667,11 +740,15 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
 
     let path_b: [u8] = path
     let (idx_pos, found_ix) = ix.search(path_b)
-    let index_bytes: Vec<u8> = if found_ix && idx_pos < ix.entries.len() {
+    let index_bytes: Vec<u8> = []
+    if found_ix && idx_pos < ix.entries.len() {
         let oid = ix.entries[idx_pos].id
-        read_blob_bytes(mut store, oid)
-    } else {
-        []
+        let .Some(b) = read_blob_bytes_capped(mut store, oid, MAX_PREVIEW_BLOB_BYTES) else {
+            let out = ParsedDiff {}
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
+            return out
+        }
+        index_bytes = b
     }
 
     if staged {
@@ -679,23 +756,18 @@ pub fn load_file_diff_in_process(path: str, staged: bool, untracked: bool, conte
             .Some(h_id) => find_blob_in_commit(mut store, h_id, path),
             .None => .None,
         }
-        let head_bytes: Vec<u8> = match head_oid_found {
-            .Some(b_oid) => read_blob_bytes(mut store, b_oid),
-            .None => [],
-        }
-        if head_bytes.len() > MAX_PREVIEW_BLOB_BYTES || index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
-            let out = ParsedDiff {}
-            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
-            return out
+        let head_bytes: Vec<u8> = []
+        if head_oid_found is .Some(b_oid) {
+            let .Some(b) = read_blob_bytes_capped(mut store, b_oid, MAX_PREVIEW_BLOB_BYTES) else {
+                let out = ParsedDiff {}
+                out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
+                return out
+            }
+            head_bytes = b
         }
         return diff_bytes_with_mode(path, head_bytes, index_bytes, context_lines, head_oid_found.is_none(), !found_ix)
     }
 
-    if index_bytes.len() > MAX_PREVIEW_BLOB_BYTES {
-        let out = ParsedDiff {}
-        out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
-        return out
-    }
     let (disk_bytes, disk_exists, note) = read_disk_preview_safe(repo.root, path)
     if !note.is_empty() {
         let out = ParsedDiff {}
@@ -746,11 +818,16 @@ pub fn load_commit_diff_in_process(oid_hex: str, context_lines: u64 = 3) -> Pars
             out.lines.push(DiffLine { kind: .Note, text: "Binary files differ" })
             continue
         }
-        let old_b = if ch.old.mode != 0 { read_blob_bytes(mut store, ch.old.id) } else { [] }
-        let new_b = if ch.new.mode != 0 { read_blob_bytes(mut store, ch.new.id) } else { [] }
-        if old_b.len() > MAX_PREVIEW_BLOB_BYTES || new_b.len() > MAX_PREVIEW_BLOB_BYTES {
+        let old_opt: Option<Vec<u8>> = if ch.old.mode != 0 { read_blob_bytes_capped(mut store, ch.old.id, MAX_PREVIEW_BLOB_BYTES) } else { .Some([]) }
+        let new_opt: Option<Vec<u8>> = if ch.new.mode != 0 { read_blob_bytes_capped(mut store, ch.new.id, MAX_PREVIEW_BLOB_BYTES) } else { .Some([]) }
+        let .Some(old_b) = old_opt else {
             out.lines.push(DiffLine { kind: .FileHeader, text: "diff --git a/$p b/$p" })
-            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview" })
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
+            continue
+        }
+        let .Some(new_b) = new_opt else {
+            out.lines.push(DiffLine { kind: .FileHeader, text: "diff --git a/$p b/$p" })
+            out.lines.push(DiffLine { kind: .Note, text: "File too large for inline preview (>512 KiB)" })
             continue
         }
         let fd = diff_bytes_in_process(p, old_b, new_b, context_lines)
@@ -836,12 +913,12 @@ priv fn run_git_impl(repo_root: str, args: Vec<str>, env_opt: Option<Vec<str>>, 
     }
     let out_s = std.text.from_utf8_lossy(res.stdout)
     let err_s = std.text.from_utf8_lossy(res.stderr)
-    let combined = if !err_s.is_empty() { err_s.clone() } else { out_s.clone() }
+    let combined = combine_output(out_s, err_s)
     log.push(CommandLogEntry {
         command: label,
         exit_code: code,
         elapsed_ms: res.elapsed_ms,
-        output: clip_text(combined.trim().clone(), 400),
+        output: clip_text(combined, 400),
     })
     if log.len() > 200 {
         let _ = try { log.remove(0)? } catch { std.NotFound { .. } => CommandLogEntry { command: "", exit_code: 0, elapsed_ms: 0, output: "" } }
@@ -925,11 +1002,12 @@ pub fn run_prepare_commit_msg_hook(
     if updated.is_empty() { message.clone() } else { updated }
 }
 
-/// Reads the HEAD reflog (newest first) for the undo picker.
-pub fn load_reflog(git_dir: str) -> Vec<ReflogEntry> needs { std.sys.Fs } {
+/// Reads the HEAD reflog (newest first) for the undo picker (bounded, O_NOFOLLOW, non-UTF-8 safe).
+pub fn load_reflog(git_dir: str) -> Vec<ReflogEntry> needs { std.os.Libc } {
     let out: Vec<ReflogEntry> = []
     let p = "$git_dir/logs/HEAD"
-    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
+    let .Some(raw) = read_regular_file_nofollow(p, 4_194_304) else { return out }
+    let txt = std.text.from_utf8_lossy(raw.view_of())
     let raw_lines = txt.lines()
     let n = raw_lines.len()
     let raw_idx: u64 = 0
@@ -993,24 +1071,41 @@ pub fn push_smart(repo_root: str, mut log: Vec<CommandLogEntry>) -> (bool, bool,
     (false, rejected, err)
 }
 
-/// Loads recent repository paths from `~/.bliggity_recent` (one path per line).
-pub fn load_recent_repos() -> Vec<RecentRepo> needs { std.sys.Env, std.sys.Fs } {
+priv fn recent_repos_path() -> (str, str) needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) && !xdg.is_empty() {
+        return ("$xdg/bliggity", "$xdg/bliggity/recent")
+    }
     let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() { return [] }
-    let txt = try { std.sys.Fs.read_text("$home/.bliggity_recent")? } catch { std.sys.IoError { .. } => return [], std.Malformed { .. } => return [] }
+    if home.is_empty() { return ("", "") }
+    ("$home/.local/state/bliggity", "$home/.local/state/bliggity/recent")
+}
+
+/// Loads recent repository paths from `$XDG_STATE_HOME/bliggity/recent` (with legacy `~/.bliggity_recent` fallback).
+pub fn load_recent_repos() -> Vec<RecentRepo> needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
+    let (_, primary) = recent_repos_path()
+    let raw_opt: Option<Vec<u8>> = if !primary.is_empty() { read_regular_file_nofollow(primary, 262_144) } else { .None }
+    let raw_final: Option<Vec<u8>> = match raw_opt {
+        .Some(r) => .Some(r),
+        .None => {
+            let home = std.sys.Env.var("HOME") ?? ""
+            if home.is_empty() { .None } else { read_regular_file_nofollow("$home/.bliggity_recent", 262_144) }
+        }
+    }
+    let .Some(raw) = raw_final else { return [] }
+    let txt = std.text.from_utf8_lossy(raw.view_of())
     let out: Vec<RecentRepo> = []
-    for raw in txt.lines() {
-        let p = raw.trim()
+    for raw_line in txt.lines() {
+        let p = raw_line.trim()
         if p.is_empty() || !(try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }) { continue }
         out.push(RecentRepo { path: p.clone(), name: basename_of(p) })
     }
     out
 }
 
-/// Saves a repo path to the top of `~/.bliggity_recent`.
-pub fn record_recent_repo(path: str) needs { std.sys.Env, std.sys.Fs } {
-    let home = std.sys.Env.var("HOME") ?? ""
-    if home.is_empty() || path.is_empty() { return }
+/// Atomically saves a repo path to the top of `$XDG_STATE_HOME/bliggity/recent` (mode 0600).
+pub fn record_recent_repo(path: str) needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (dir, dest) = recent_repos_path()
+    if dir.is_empty() || dest.is_empty() || path.is_empty() { return }
     let existing = load_recent_repos()
     let lines: Vec<str> = [path.clone()]
     for r in existing {
@@ -1018,13 +1113,14 @@ pub fn record_recent_repo(path: str) needs { std.sys.Env, std.sys.Fs } {
             lines.push(r.path.clone())
         }
     }
-    let wrote = try {
-        std.sys.write_text("$home/.bliggity_recent", std.text.join(lines, "\n"))?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
+    let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    let body = std.bytes.of_str(std.text.join(lines, "\n"))
+    let nonce = std.sys.Clock.now()
+    let .Some(tmp_path) = write_private_temp(dir, ".recent_", "$nonce", body.view_of()) else { return }
+    let renamed = try { std.sys.Fs.rename(tmp_path, dest)?; true } catch { std.sys.IoError { .. } => false }
+    if !renamed {
+        let _ = try { std.sys.Fs.remove(tmp_path)?; true } catch { std.sys.IoError { .. } => false }
     }
-    let _ = wrote
 }
 
 /// Changes process working directory (used when switching repos via `ctrl+r`).
@@ -1094,9 +1190,8 @@ priv fn ascii_lower_str(s: str) -> str {
     b.to_str() ?? ""
 }
 
-priv fn read_blob_bytes(mut store: lib.Store, oid: lib.Oid) -> Vec<u8> needs { std.os.Libc } {
-    let obj = lib.read_object(mut store, oid) catch { lib.Pass {} => return [] }
-    if obj.kind is .Blob { obj.data } else { [] }
+pub fn read_blob_bytes_capped(mut store: lib.Store, oid: lib.Oid, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } {
+    lib.read_blob_capped(mut store, oid, max_bytes) catch { lib.Pass {} => .None }
 }
 
 priv fn find_blob_in_commit(mut store: lib.Store, commit_oid: lib.Oid, path: str) -> Option<lib.Oid> needs { std.os.Libc } {
@@ -1241,82 +1336,170 @@ priv fn extract_remotes(cfg: lib.Config, remote_refs: lib.Refs) -> Vec<Remote> {
     out
 }
 
-priv fn walk_commits(mut store: lib.Store, head: lib.Oid, limit: u64, decorations: Map<str, Vec<str>>, unpushed: Set<lib.Oid>) -> Vec<Commit> needs { std.os.Libc } {
+priv fn commit_author_timestamp(raw: [u8]) -> u64 {
+    let txt = std.text.from_utf8_lossy(raw)
+    for line in txt.lines() {
+        if line.is_empty() { break }
+        if line.starts_with("author ") {
+            let rest = line[7..line.len()]
+            let close = rest.find(">") catch { std.NotFound { .. } => return 0 }
+            let after = rest[close + 1..rest.len()].trim()
+            let parts = after.split(" ")
+            if parts.len() > 0 {
+                return std.num.parse_u64(parts[0]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+            }
+            return 0
+        }
+    }
+    0
+}
+
+priv fn walk_commits(mut store: lib.Store, head: lib.Oid, limit: u64, decorations: Map<str, Vec<str>>, unpushed: Set<lib.Oid>, log_order: LogOrder) -> Vec<Commit> needs { std.os.Libc } {
     let out: Vec<Commit> = []
+    if log_order is .Topo {
+        // Kahn-style DFS-free topological walk over bounded recent subgraph rooted at HEAD.
+        let visited: Set<lib.Oid> = Set.new()
+        let nodes: Map<lib.Oid, lib.Commit> = Map.new()
+        let order_ids: Vec<lib.Oid> = []
+        let children_count: Map<lib.Oid, u64> = Map.new()
+        let q: Vec<lib.Oid> = [head]
+        let q_head: u64 = 0
+        visited.insert(head)
+        let cap = std.num.max(limit * 2, 240)
+        while q_head < q.len() && order_ids.len() < cap {
+            let cur = q[q_head]
+            q_head += 1
+            let c = lib.read_commit(mut store, cur) catch { lib.Pass {} => continue }
+            for p in c.parents {
+                let prev_cc = children_count.lookup(p) ?? 0
+                children_count.insert(p, prev_cc + 1)
+                if !visited.contains(p) {
+                    visited.insert(p)
+                    q.push(p)
+                }
+            }
+            order_ids.push(cur)
+            nodes.insert(cur, c)
+        }
+        let ready: Vec<(u64, lib.Oid)> = []
+        if nodes.lookup(head) is .Some(hc) { ready.push((hc.date, head)) }
+        while ready.len() > 0 && out.len() < limit {
+            let best_i: u64 = 0
+            for i in 1..ready.len() {
+                if ready[i].0 > ready[best_i].0 { best_i = i }
+            }
+            let (_, cur_id) = try { ready.remove(best_i)? } catch { std.NotFound { .. } => break }
+            let .Some(c) = nodes.lookup(cur_id) else { continue }
+            for p in c.parents {
+                let rem = children_count.lookup(p) ?? 0
+                if rem <= 1 {
+                    children_count.insert(p, 0)
+                    if nodes.lookup(p) is .Some(pc) { ready.push((pc.date, p)) }
+                } else {
+                    children_count.insert(p, rem - 1)
+                }
+            }
+            out.push(commit_entry_from(cur_id, c, head, decorations, unpushed))
+        }
+        return out
+    }
+    let use_author_date = log_order is .AuthorDate
     let seen: Set<lib.Oid> = Set.new()
     let frontier: Vec<(u64, lib.Oid)> = []
     let hc = lib.read_commit(mut store, head) catch { lib.Pass {} => return out }
+    let h_ts = if use_author_date { commit_author_timestamp(hc.text) } else { hc.date }
     seen.insert(head)
-    frontier.push((hc.date, head))
+    frontier.push((h_ts, head))
 
     while frontier.len() > 0 && out.len() < limit {
-        // Pick the newest commit in the frontier (simple max-scan keeps frontier tiny & fast).
         let best_i: u64 = 0
         for i in 1..frontier.len() {
             if frontier[i].0 > frontier[best_i].0 { best_i = i }
         }
         let (_, cur_id) = try { frontier.remove(best_i)? } catch { std.NotFound { .. } => break }
         let c = lib.read_commit(mut store, cur_id) catch { lib.Pass {} => continue }
-        let hex = cur_id.hex()
-        let parents: Vec<str> = []
         for p in c.parents {
-            parents.push(p.hex())
             if !seen.contains(p) {
                 seen.insert(p)
-                let pc_date = (try { lib.read_commit(mut store, p)?.date } catch { lib.Pass {} => 0 })
-                frontier.push((pc_date, p))
+                let pc_ts: u64 = try {
+                    let pc = lib.read_commit(mut store, p)?
+                    if use_author_date { commit_author_timestamp(pc.text) } else { pc.date }
+                } catch { lib.Pass {} => 0 }
+                frontier.push((pc_ts, p))
             }
         }
-        let (author_full, date_s) = commit_author_info(c.text)
-        let lt_pos: Option<u64> = try { .Some(author_full.find("<")?) } catch { std.NotFound { .. } => .None }
-        let gt_pos: Option<u64> = try { .Some(author_full.find(">")?) } catch { std.NotFound { .. } => .None }
-        let author_name = match lt_pos {
-            .Some(pos) => author_full[0..pos].trim().clone(),
-            .None => author_full.clone(),
-        }
-        let email = match (lt_pos, gt_pos) {
-            (.Some(l), .Some(r)) if r > l + 1 => author_full[l + 1..r].clone(),
-            _ => "",
-        }
-        let refs = decorations.lookup(hex) ?? []
-        out.push(Commit {
-            hash: hex.clone(),
-            short_hash: short_hash_of(hex),
-            parents,
-            subject: commit_subject(c.text),
-            author: author_name.clone(),
-            email,
-            date: date_s,
-            timestamp: c.date,
-            unpushed: unpushed.contains(cur_id),
-            is_head: cur_id == head,
-            refs,
-            author_color: author_color_index(author_name),
-        })
+        out.push(commit_entry_from(cur_id, c, head, decorations, unpushed))
     }
     out
 }
 
-priv fn collect_unpushed(mut store: lib.Store, head: lib.Oid, upstream: lib.Oid, mut out: Set<lib.Oid>, cap: u64) needs { std.os.Libc } {
+priv fn commit_entry_from(cur_id: lib.Oid, c: lib.Commit, head: lib.Oid, decorations: Map<str, Vec<str>>, unpushed: Set<lib.Oid>) -> Commit {
+    let hex = cur_id.hex()
+    let parents: Vec<str> = []
+    for p in c.parents { parents.push(p.hex()) }
+    let (author_full, date_s) = commit_author_info(c.text)
+    let lt_pos: Option<u64> = try { .Some(author_full.find("<")?) } catch { std.NotFound { .. } => .None }
+    let gt_pos: Option<u64> = try { .Some(author_full.find(">")?) } catch { std.NotFound { .. } => .None }
+    let author_name = match lt_pos {
+        .Some(pos) => author_full[0..pos].trim().clone(),
+        .None => author_full.clone(),
+    }
+    let email = match (lt_pos, gt_pos) {
+        (.Some(l), .Some(r)) if r > l + 1 => author_full[l + 1..r].clone(),
+        _ => "",
+    }
+    let refs = decorations.lookup(hex) ?? []
+    Commit {
+        hash: hex.clone(),
+        short_hash: short_hash_of(hex),
+        parents,
+        subject: commit_subject(c.text),
+        author: author_name.clone(),
+        email,
+        date: date_s,
+        timestamp: c.date,
+        unpushed: unpushed.contains(cur_id),
+        is_head: cur_id == head,
+        refs,
+        author_color: author_color_index(author_name),
+    }
+}
+
+/// Collects commits reachable from `head` that are NOT reachable from `upstream`.
+/// Properly handles diverged branches (ahead > 0 && behind > 0) by stopping at `upstream` ancestors.
+pub fn collect_unpushed(mut store: lib.Store, head: lib.Oid, upstream: lib.Oid, mut out: Set<lib.Oid>, cap: u64) needs { std.os.Libc } {
+    // First collect a bounded set of upstream-reachable ancestors to stop at the merge base.
+    let stop: Set<lib.Oid> = Set.new()
+    let u_stack: Vec<lib.Oid> = [upstream]
+    let u_cap: u64 = 2048
+    while u_stack.len() > 0 && stop.len() < u_cap {
+        let cur = u_stack.pop() catch { std.NotFound { .. } => break }
+        if stop.contains(cur) { continue }
+        stop.insert(cur)
+        let c = lib.read_commit(mut store, cur) catch { lib.Pass {} => continue }
+        for p in c.parents {
+            if !stop.contains(p) { u_stack.push(p) }
+        }
+    }
     let stack: Vec<lib.Oid> = [head]
     while stack.len() > 0 && out.len() < cap {
         let cur = stack.pop() catch { std.NotFound { .. } => break }
-        if cur == upstream || out.contains(cur) { continue }
+        if stop.contains(cur) || out.contains(cur) { continue }
         out.insert(cur)
         let c = lib.read_commit(mut store, cur) catch { lib.Pass {} => continue }
         for p in c.parents {
-            if p != upstream && !out.contains(p) {
+            if !stop.contains(p) && !out.contains(p) {
                 stack.push(p)
             }
         }
     }
 }
 
-priv fn load_stashes_in_process(common: str) -> Vec<StashEntry> needs { std.sys.Fs } {
+priv fn load_stashes_in_process(common: str) -> Vec<StashEntry> needs { std.os.Libc } {
     let out: Vec<StashEntry> = []
     let p = "$common/logs/refs/stash"
-    if !exists_quiet(p) { return out }
-    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
+    let .Some(raw) = read_regular_file_nofollow(p, 4_194_304) else { return out }
+    let txt = std.text.from_utf8_lossy(raw.view_of())
     let lines = txt.lines()
     // Stash reflog is oldest-first; stash@{0} is the last line.
     let idx: u64 = 0
@@ -1336,46 +1519,187 @@ priv fn load_stashes_in_process(common: str) -> Vec<StashEntry> needs { std.sys.
     out
 }
 
-priv fn load_ignore_patterns(root: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = [".git"]
-    let p = "$root/.gitignore"
-    if !exists_quiet(p) { return out }
-    let txt = try { std.sys.Fs.read_text(p)? } catch { std.sys.IoError { .. } => return out, std.Malformed { .. } => return out }
-    for raw in txt.lines() {
-        let l = raw.trim()
-        if l.is_empty() || l.starts_with("#") || l.starts_with("!") { continue }
-        let cleaned = if l.ends_with("/") { l[0..l.len() - 1].clone() } else { l.clone() }
-        let no_lead = if cleaned.starts_with("/") { cleaned[1..cleaned.len()].clone() } else { cleaned }
-        if !no_lead.is_empty() { out.push(no_lead) }
-    }
-    out
+pub struct IgnoreRule {
+    pub base_dir: str = ""
+    pub pattern: str = ""
+    pub negated: bool = false
+    pub anchored: bool = false
+    pub dir_only: bool = false
 }
 
-priv fn is_ignored(rel: str, name: str, patterns: Vec<str>) -> bool {
-    for pat in patterns {
-        if pat.eq(name) || pat.eq(rel) { return true }
-        if pat.starts_with("*.") {
-            let ext = pat[1..pat.len()]
-            if name.ends_with(ext) { return true }
-        } else if rel.starts_with("$pat/") {
+priv fn append_ignore_file(path: str, base_dir: str, mut rules: Vec<IgnoreRule>) -> bool needs { std.os.Libc } {
+    let .Some(raw) = read_regular_file_nofollow(path, 262_144) else { return false }
+    let txt = std.text.from_utf8_lossy(raw.view_of())
+    let added = false
+    for raw_line in txt.lines() {
+        let l = raw_line.trim_end()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let negated = l.starts_with("!")
+        let body = if negated { l[1..l.len()].clone() } else { l.clone() }
+        if body.starts_with("\\#") || body.starts_with("\\!") {
+            body = body[1..body.len()].clone()
+        }
+        if body.is_empty() { continue }
+        let dir_only = body.ends_with("/")
+        let no_tail = if dir_only { body[0..body.len() - 1].clone() } else { body }
+        let anchored = no_tail.starts_with("/")
+        let pat = if anchored { no_tail[1..no_tail.len()].clone() } else { no_tail }
+        if pat.contains("/") { anchored = true }
+        if !pat.is_empty() {
+            rules.push(IgnoreRule { base_dir: base_dir.clone(), pattern: pat, negated, anchored, dir_only })
+            added = true
+        }
+    }
+    added
+}
+
+priv fn load_ignore_rules(root: str, common: str, cfg: lib.Config) -> Vec<IgnoreRule> needs { std.os.Libc, std.sys.Env } {
+    let rules: Vec<IgnoreRule> = [IgnoreRule { pattern: ".git", dir_only: true }]
+    // Global core.excludesFile (if configured) or XDG default
+    let global_excludes = ""
+    for s in cfg.settings {
+        let sec = std.text.from_utf8_lossy(cfg.section(s))
+        let k = std.text.from_utf8_lossy(cfg.key(s))
+        if eq_icase(sec, "core") && eq_icase(k, "excludesfile") {
+            if cfg.value(s) is .Some(v) {
+                global_excludes = std.text.from_utf8_lossy(v)
+            }
+        }
+    }
+    if global_excludes.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.is_empty() { global_excludes = "$home/${global_excludes[2..global_excludes.len()]}" }
+    }
+    if !global_excludes.is_empty() {
+        append_ignore_file(global_excludes, "", mut rules)
+    } else if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(xdg) && !xdg.is_empty() {
+        append_ignore_file("$xdg/git/ignore", "", mut rules)
+    } else if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() {
+        append_ignore_file("$home/.config/git/ignore", "", mut rules)
+    }
+    // Repository-local excludes (.git/info/exclude) and root .gitignore
+    append_ignore_file("$common/info/exclude", "", mut rules)
+    append_ignore_file("$root/.gitignore", "", mut rules)
+    rules
+}
+
+/// Gitignore-style glob matcher where `*` and `?` do not cross `/` and `**` matches across `/`.
+priv fn glob_match(pat: [u8], text: [u8]) -> bool {
+    let pi: u64 = 0
+    let ti: u64 = 0
+    let star_p: i64 = -1
+    let star_t: u64 = 0
+    let star_crosses = false
+    while ti < text.len {
+        if pi + 1 < pat.len && pat[pi] == '*' && pat[pi + 1] == '*' {
+            pi += 2
+            if pi < pat.len && pat[pi] == '/' { pi += 1 }
+            star_p = pi.to_i64()
+            star_t = ti
+            star_crosses = true
+            continue
+        }
+        if pi < pat.len && pat[pi] == '*' {
+            star_p = (pi + 1).to_i64()
+            star_t = ti
+            star_crosses = false
+            pi += 1
+            continue
+        }
+        if pi < pat.len && ((pat[pi] == '?' && text[ti] != '/') || pat[pi] == text[ti]) {
+            pi += 1
+            ti += 1
+            continue
+        }
+        if star_p >= 0 && (star_crosses || text[star_t] != '/') {
+            star_t += 1
+            ti = star_t
+            pi = star_p.to_u64()
+            continue
+        }
+        return false
+    }
+    while pi < pat.len && pat[pi] == '*' { pi += 1 }
+    pi == pat.len
+}
+
+priv fn has_negation_under(dir_rel: str, rules: [IgnoreRule]) -> bool {
+    let prefix = "$dir_rel/"
+    for r in rules {
+        if !r.negated { continue }
+        if !r.base_dir.is_empty() && !dir_rel.starts_with(r.base_dir) { continue }
+        if r.pattern.starts_with(prefix) || r.pattern.starts_with("**") || !r.anchored {
             return true
         }
     }
     false
 }
 
-priv fn scan_untracked(root: str, rel_dir: str, tracked: Set<str>, ignored: Vec<str>, mut out: Vec<str>, limit: u64) needs { std.sys.Fs } {
-    if out.len() >= limit { return }
+priv fn rule_matches(r: IgnoreRule, rel: str, name: str, is_dir: bool) -> bool {
+    if r.dir_only && !is_dir { return false }
+    let target = rel.clone()
+    if !r.base_dir.is_empty() {
+        let prefix = "${r.base_dir}/"
+        if !rel.starts_with(prefix) { return false }
+        target = rel[prefix.len()..rel.len()].clone()
+    }
+    if r.anchored {
+        glob_match(r.pattern, target)
+    } else {
+        glob_match(r.pattern, name) || glob_match(r.pattern, target)
+    }
+}
+
+priv fn is_ignored(rel: str, name: str, is_dir: bool, rules: [IgnoreRule]) -> bool {
+    let ignored = false
+    for r in rules {
+        if rule_matches(r, rel, name, is_dir) {
+            ignored = !r.negated
+        }
+    }
+    ignored
+}
+
+priv fn scan_untracked(
+    root: str,
+    rel_dir: str,
+    tracked: Set<str>,
+    rules: [IgnoreRule],
+    mut out: Vec<str>,
+    limit: u64,
+    mut truncated: bool,
+) needs { std.os.Libc, std.sys.Fs } {
+    if truncated { return }
     let full_dir = if rel_dir.is_empty() { root.clone() } else { "$root/$rel_dir" }
     let entries = try { std.sys.Fs.list(full_dir)? } catch { std.sys.IoError { .. } => return }
+    let local_rules: Vec<IgnoreRule> = []
+    let has_local = false
+    if !rel_dir.is_empty() {
+        // Open directly instead of calling exists_quiet first (saves 1 stat syscall per dir).
+        let extra: Vec<IgnoreRule> = []
+        if append_ignore_file("$full_dir/.gitignore", rel_dir, mut extra) {
+            for r in rules { local_rules.push(r.clone()) }
+            for r in extra { local_rules.push(r.clone()) }
+            has_local = true
+        }
+    }
+    let active: [IgnoreRule] = if has_local { local_rules.view_of() } else { rules }
     for e in entries {
-        if out.len() >= limit { return }
+        if truncated { return }
         if e.name.eq(".git") || e.name.eq(".") || e.name.eq("..") { continue }
         let rel = if rel_dir.is_empty() { e.name.clone() } else { "$rel_dir/${e.name}" }
-        if is_ignored(rel, e.name, ignored) { continue }
-        if e.kind is .Dir {
-            scan_untracked(root, rel, tracked, ignored, mut out, limit)
+        let is_dir = e.kind is .Dir
+        if is_ignored(rel, e.name, is_dir, active) {
+            // Only recurse into an ignored dir when a negation rule could re-include a child.
+            if !is_dir || !has_negation_under(rel, active) { continue }
+        }
+        if is_dir {
+            scan_untracked(root, rel, tracked, active, mut out, limit, mut truncated)
         } else if !tracked.contains(rel) {
+            if out.len() >= limit {
+                truncated = true
+                return
+            }
             out.push(rel)
         }
     }

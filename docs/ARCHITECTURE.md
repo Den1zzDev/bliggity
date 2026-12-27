@@ -1,6 +1,6 @@
 # Architecture
 
-`bliggity` is a single-binary Blood `0.0.22` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood with zero new runtime dependencies added in `0.2.0`.
+`bliggity` is a single-binary Blood `0.0.22` terminal UI. It combines upstream `ziggity`'s 5-panel Git workflow with in-process Git reads from `maria-rcks/bit`, JSON parsing from `maria-rcks/bh`, and retained-frame rendering from Blood's `pkg/tui`. All application code is pure Blood, and `0.3.0` trimmed unused `git`, `regex`, `diff`, and `walk` dependencies from `package.blood` (leaving `tui` and its 5 transitive `pkg/tui` packages).
 
 ## Layer split
 
@@ -47,12 +47,12 @@ Upstream `ziggity` shells out to `git` for reads and writes. On the benchmark ma
 - Pack and loose object store (`lib.open_store`, `lib.read_object`, `lib.tree_of`, and annotated tag peeling via `peel_to_commit`).
 - Loose and packed refs (`lib.list_refs`, `lib.read_ref`, `lib.upstream_of`, and `lib.short_remote`).
 - Index versus `HEAD` tree comparison (`lib.compare_index`, `lib.find_renames`) and index versus disk comparison (`lib.compare_disk`).
-- Date-ordered commit walk (`walk_commits`), unpushed commit marking (`collect_unpushed`), and ahead and behind counts (`lib.ahead_behind`).
-- Stash list from `<common>/logs/refs/stash`.
-- Line-level diffs via `lib.diff_lines`, a Blood port of git's `xdiff` (LGPL-2.1-or-later).
-- HEAD reflog parsing for the undo picker and commit message loading for amend and reword.
+- Date-, author-date-, or Kahn topological-ordered commit walk (`walk_commits`, honoring `config.log_order`), merge-base-aware unpushed commit marking (`collect_unpushed` with bounded upstream-reachable stop set), and ahead and behind counts (`lib.ahead_behind`) using a single hoisted `lib.open_history(repo)` handle per refresh.
+- Stash list from `<common>/logs/refs/stash` (bounded `read_regular_file_nofollow`).
+- Line-level diffs via `lib.diff_lines`, a Blood port of git's `xdiff` (LGPL-2.1-or-later), with `looks_binary_path` checks and `read_blob_capped` pre-decompression size caps for loose and non-delta pack blobs.
+- HEAD reflog parsing (bounded `read_regular_file_nofollow`) for the undo picker and commit message loading for amend and reword.
 
-Subprocess `git` (via `std.sys.Command` with explicit args and no shell) handles mutating commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, and `git apply`), `git hook run prepare-commit-msg`, the full-screen `ctrl+l` `git log --graph` viewer, and `W`-marked `git diff A...B` comparisons. Non-UTF-8 paths use a `0600` `--pathspec-from-file --pathspec-file-nul` temp file inside `git_dir`; raw untracked deletion uses `std.os.unlink_bytes`.
+Subprocess `git` (via `std.sys.Command` with explicit args and no shell) handles mutating commands (`add`, `restore`, `commit`, `checkout`, `branch -D`, `merge`, `rebase`, `revert`, `cherry-pick`, `reset`, `stash`, `fetch`, `pull`, `push`, and `git apply`), `git hook run prepare-commit-msg`, the full-screen `ctrl+l` `git log --graph` viewer, and `W`-marked `git diff A...B` comparisons. Non-UTF-8 paths use a `0600` `--pathspec-from-file --pathspec-file-nul` temp file inside `git_dir`; raw untracked deletion uses `unlink_repo_file_nofollow` (`DirFd.open_dir_at_nofollow_bytes`, `open_at_bytes`, `unlink_at_bytes`).
 
 ## Custom `pkg/tui` host loop
 
@@ -62,7 +62,7 @@ When launching an interactive terminal editor or CLI login command, `src/tui_hos
 
 ### Background worker
 
-`src/background.blood` defines `BgJob`, `BgResult`, and `bg_worker_loop`. `run_tui` creates two unbounded `std.sync.Channel`s (`BgJob` to worker, `BgResult` to UI), starts the worker with `fork`, and keeps both channels alive for the loop. UI-thread handlers queue jobs; the loop sends them with `try_send`; the worker runs `run_bg_job_blocking` and calls `WakeChannel.waker().wake()` after posting each result. The loop drains results each iteration and applies them on the UI thread (`finish_bg_job`). Idle wakeups stay at zero because `poll_host` blocks on input and the wake pipe. `auto_fetch_ms = 0` is the default, so no periodic fetch timer runs unless configured.
+`src/background.blood` defines `BgJob`, `BgResult`, and `bg_worker_loop`. `run_tui` creates two unbounded `std.sync.Channel`s (`BgJob` to worker, `BgResult` to UI), starts the worker with `fork`, and keeps both channels alive for the loop. UI-thread handlers queue jobs; the loop drains `pending_jobs` via `std.mem.replace`, sends them with `try_send`, marks `dirty = true`, and preserves specific `busy_label` strings; the worker runs `run_bg_job_blocking` and calls `WakeChannel.waker().wake()` after posting each result. Results carry `repo_gen` (dropping stale results after `ctrl+r` repository switches) and `expected_gen` (preventing `BG_AI` and `BG_PREPARE_COMMIT_MSG` from overwriting user edits). The loop drains results each iteration and applies them on the UI thread (`finish_bg_job`). Idle wakeups stay at zero because `poll_host` blocks on input and the wake pipe (only the Status donut ticks while visible, continuing smoothly even during background jobs). `auto_fetch_ms = 0` is the default, so no periodic fetch timer runs unless configured.
 
 ### Host CLIs for auth
 
@@ -73,11 +73,10 @@ When launching an interactive terminal editor or CLI login command, `src/tui_hos
 On Linux `x86_64`:
 
 1. `blood build bliggity.main --emit ir` emits LLVM IR shards.
-2. `build.sh` strips `@llvm.global_ctors` (matching `maria-rcks/bit/build.sh`) to skip crash-reporter setup on `--version` and startup.
-3. Both link paths compile shards in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full`.
-   - When `/usr/lib/x86_64-linux-musl` exists, `build.sh` links directly with `clang -Os -flto=full -fuse-ld=lld -static -nostdlib -Wl,--gc-sections -Wl,-O2 -Wl,-s -Wl,--build-id=none -Wl,-z,norelro -Wl,-z,noseparate-code`.
-   - When system musl is absent and `zig` is installed, `build.sh` runs cross-module LTO with `clang -Os -flto=full -fuse-ld=lld -r -nostdlib` into one ELF object, then links it statically with `zig cc -target x86_64-linux-musl -static -Os -s -Wl,--gc-sections -Wl,--build-id=none -Wl,-z,norelro`.
-4. On Linux `x86_64` with Blood `0.0.22`, the `0.2.0` static musl binary is `2,442,008 B` (`2.33 MiB`) with 0 dynamic libraries (Blood `0.0.20` produced `2,391,024 B` / `2.28 MiB`).
+2. `build.sh` strips `@llvm.global_ctors` (matching `maria-rcks/bit/build.sh`) to skip crash-reporter setup on `--version` and startup, blanks `.blood_blame` diagnostic string payloads, folds `@__blood_blame` to `ret void`, and removes `call void @__blood_blame(...)` sites while keeping runtime trap/abort checks intact.
+3. Shards compile in parallel with `clang -c -Os -fno-pic -ffunction-sections -fdata-sections -flto=full -mllvm -mergefunc-use-aliases`.
+4. `build.sh` links directly with `ld.lld` (against `/usr/lib/x86_64-linux-musl` or Zig's cached musl CRT/`libc.a`) using `--lto-O2 -O2 --build-id=none --gc-sections --icf=all -s -z now -z norelro -z noseparate-code -z noexecstack -mllvm -enable-machine-outliner=always -mllvm -enable-merge-functions`, and removes `.eh_frame`, `.eh_frame_hdr`, and `.comment` via `objcopy`. If Zig's `ld.lld` arguments cannot be parsed, it warns on stderr and falls back to `clang -r` + `zig cc`.
+5. On Linux `x86_64` with Blood `0.0.22`, the `0.3.0` static musl binary is `2,039,680 B` (`1.95 MiB`) with 0 dynamic libraries (`-402,328 B` / `-16.5%` vs `0.2.0`'s `2,442,008 B` / `2.33 MiB`).
 
 On macOS (`Darwin`):
 
@@ -90,7 +89,8 @@ On macOS (`Darwin`):
 
 ## Known architectural limits
 
-- `MAX_PREVIEW_BLOB_BYTES` (`512 KiB`) and binary extension filtering keep previews small. Disk and untracked files are checked with `lstat` before reading. Packed and loose Git blobs are size-checked after `lib.read_object` decompresses them (bounded by `bit`'s `MOST = 256 MiB`).
+- `MAX_PREVIEW_BLOB_BYTES` (`512 KiB`) and binary extension filtering keep previews small. Disk and untracked files are checked with `lstat` before reading. Loose and non-delta pack Git blobs are size-checked before full decompression via `read_blob_capped` (delta pack chains still follow `bit`'s `MOST = 256 MiB` limit).
+- Recent repositories persist atomically under `$XDG_STATE_HOME/bliggity/recent` (with `~/.bliggity_recent` fallback). `conflict_undo` is capped at 8 entries / `8 MiB`.
 - `vendor/bit/lib/objects.blood` allocates internal pack-delta caches lazily (`SHELF = 16 MiB`) inside `lib.Store`. `bliggity` closes `lib.Store` after each snapshot or preview.
 - `apply_patch_bytes` and raw-path helpers write exclusive `O_CREAT|O_EXCL` `0600` temp files inside `git_dir` (compatible with linked worktrees and submodules).
 - `bit`'s `compare_disk` refuses non-UTF-8 index paths, so repositories with such paths report a partial worktree diff while mutation operations still use the raw bytes in `FileStatus.raw_path`.

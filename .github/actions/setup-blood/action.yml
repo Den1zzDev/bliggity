@@ -1,0 +1,49 @@
+name: Setup Blood 0.0.22
+description: Install pinned Blood 0.0.22 (SHA-256 verified) with toolchain and package caching.
+
+inputs:
+  version:
+    description: Blood toolchain version
+    required: false
+    default: "0.0.22"
+
+runs:
+  using: composite
+  steps:
+    - name: Cache Blood toolchain
+      id: cache-blood
+      uses: actions/cache@v4
+      with:
+        path: ~/.local/blood
+        key: blood-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}
+    - name: Install pinned Blood toolchain (SHA-256 verified)
+      if: steps.cache-blood.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BLOOD_VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        archive="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
+        base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VER}"
+        tmp=$(mktemp -d)
+        curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+        curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+        (cd "${tmp}" && awk -v f="${archive}" '$2 == f { print; found=1 } END { exit !found }' SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+        mkdir -p "$HOME/.local/blood"
+        tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+        rm -rf "${tmp}"
+    - name: Add Blood to PATH
+      shell: bash
+      run: echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+    - name: Cache Blood packages
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.blood/pkgs
+          .blood/pkgs
+        key: blood-pkgs-${{ runner.os }}-${{ inputs.version }}-${{ hashFiles('package.lock') }}
+        restore-keys: |
+          blood-pkgs-${{ runner.os }}-${{ inputs.version }}-
+    - name: Fetch Blood dependencies
+      shell: bash
+      run: blood pkg fetch

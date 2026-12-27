@@ -2,43 +2,66 @@
 /// (`ai.command` reads a prompt on stdin and writes the completion to stdout).
 namespace bliggity
 
-/// Runs `script` in `cwd` with `prompt` on stdin and returns stdout on exit code 0.
-pub fn run_ai_command(script: str, cwd: str, prompt: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
-    let cmd = std.sys.shell_command(script)
-    std.sys.in_dir(mut cmd, cwd)
-    std.sys.timeout(mut cmd, 120_000_000_000)
-    let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => return .None }
-    let prompt_bytes = std.bytes.of_str(prompt)
-    let write_ok = try { child.write_all(prompt_bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
-    if !write_ok {
-        child.abort()
-        return .None
-    }
-    child.close_stdin()
-    let out = try { child.close()? } catch { std.sys.IoError { .. } => return .None }
-    match out.status {
-        .Code { code } if code == 0 => .Some(out.stdout),
-        _ => .None,
-    }
-}
-
-/// Loads the combined staged diff completely in-process via bit.
+/// Loads the combined staged diff in-process via bit using a single repo/store/index handle.
 pub fn load_file_diff_in_process_combined_staged(context_lines: u64) -> ParsedDiff needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
     let out = ParsedDiff {}
-    let snap = load_snapshot_in_process(120) catch { lib.Pass {} => return out }
-    for f in snap.files {
-        if !f.has_staged { continue }
-        let d = load_file_diff_in_process(f.path.clone(), true, false, context_lines)
+    let repo = lib.open_repo() catch { lib.Pass {} => return out }
+    let packed = (lib.map_file("${repo.common}/packed-refs") catch { lib.Pass {} => .None }) ?? std.ReadMap.empty()
+    defer lib.unmap(move packed)
+    let store = lib.open_store(repo.common) catch { lib.Pass {} => return out }
+    defer lib.close_store(move store)
+    let ix = lib.open_index("${repo.git_dir}/index") catch { lib.Pass {} => return out }
+    defer lib.close_index(move ix)
+    let head_oid_opt: Option<lib.Oid> = try { lib.read_ref(repo, packed, "HEAD")? } catch { lib.Pass {} => .None }
+    let head_tree_opt: Option<lib.Object> = match head_oid_opt {
+        .Some(h_id) => try { .Some(lib.tree_of(mut store, h_id)?) } catch { lib.Pass {} => .None },
+        .None => .None,
+    }
+    let staged_paths: Vec<str> = []
+    if head_tree_opt is .Some(ht) {
+        let ch = lib.Changes.new()
+        let ok = try { lib.compare_index(mut store, ht, ix, [], mut ch)?; true } catch { lib.Pass {} => false }
+        if ok {
+            for i in 0..ch.list.len() {
+                let p = std.text.from_utf8_lossy(ch.name(i))
+                if is_safe_repo_rel_path(p) && !looks_binary_path(p) { staged_paths.push(p) }
+            }
+        }
+    } else {
+        for ei in 0..ix.entries.len() {
+            if ix.entries[ei].stage != 0 { continue }
+            let nb = ix.name(ei)
+            if !is_safe_repo_rel_bytes(nb) { continue }
+            let p = std.text.from_utf8_lossy(nb)
+            if !looks_binary_path(p) { staged_paths.push(p) }
+        }
+    }
+    for path in staged_paths {
+        let path_b: [u8] = path
+        let (idx_pos, found_ix) = ix.search(path_b)
+        let index_bytes: Vec<u8> = if found_ix && idx_pos < ix.entries.len() {
+            read_blob_bytes_capped(mut store, ix.entries[idx_pos].id, MAX_PREVIEW_BLOB_BYTES) ?? []
+        } else { [] }
+        let head_oid_found: Option<lib.Oid> = match head_oid_opt {
+            .Some(h_id) => find_blob_in_commit(mut store, h_id, path),
+            .None => .None,
+        }
+        let head_bytes: Vec<u8> = match head_oid_found {
+            .Some(b_oid) => read_blob_bytes_capped(mut store, b_oid, MAX_PREVIEW_BLOB_BYTES) ?? [],
+            .None => [],
+        }
+        let d = diff_bytes_with_mode(path, head_bytes, index_bytes, context_lines, head_oid_found.is_none(), !found_ix)
         out.added_count += d.added_count
         out.removed_count += d.removed_count
         for ln in d.lines {
             out.lines.push(DiffLine { kind: ln.kind, text: ln.text.clone(), old_lineno: ln.old_lineno, new_lineno: ln.new_lineno })
         }
+        if out.lines.len() > 2000 { break }
     }
     out
 }
 
-pub fn build_commit_prompt(app: App, field: str, diff: ParsedDiff) -> str needs { std.sys.Fs } {
+pub fn build_commit_prompt(app: App, field: str, diff: ParsedDiff) -> str needs { std.os.Libc } {
     let parts: Vec<str> = []
     parts.push("You are drafting one part of a Git commit message for the staged changes below.")
     parts.push("Reply with only the ${field} text, no Markdown fences or commentary.")
@@ -55,29 +78,48 @@ pub fn build_commit_prompt(app: App, field: str, diff: ParsedDiff) -> str needs 
             parts.push("Do not restate the subject as the first line; explain motivation and notable trade-offs.")
         }
     }
+    if app.config.ai_commit_style_defaults && app.commits.len() > 0 {
+        let style_lines: Vec<str> = []
+        let n = std.num.min(app.commits.len(), 8)
+        for i in 0..n {
+            style_lines.push("- ${single_line(app.commits[i].subject)}")
+        }
+        parts.push("Recent commit subjects:\n${std.text.join(style_lines, "\n")}")
+    }
     let instructions = load_ai_instructions(app.config.ai_commit_instructions, app.summary.git_dir)
     if !instructions.is_empty() {
         parts.push("Additional instructions:")
         parts.push(instructions)
     }
     let context = std.bytes.Bytes.with_capacity(4096)
+    let truncated = false
     for ln in diff.lines {
         if ln.kind is .FileHeader || ln.kind is .HunkHeader || ln.kind is .Added || ln.kind is .Removed || ln.kind is .Note {
             context.push_str(ln.text)
             context.push_byte('\n')
-            if context.len() > 65_536 { break }
+            if context.len() > 65_536 {
+                truncated = true
+                break
+            }
         }
+    }
+    if truncated {
+        context.push_str("... [diff truncated]\n")
     }
     parts.push("Staged diff:")
     parts.push(context.to_str() ?? "")
     std.text.join(parts, "\n\n")
 }
 
-priv fn load_ai_instructions(path: str, git_dir: str) -> str needs { std.sys.Fs } {
+priv fn load_ai_instructions(path: str, git_dir: str) -> str needs { std.os.Libc } {
     let p = path.trim()
     if p.is_empty() { return "" }
-    let full = if p.starts_with("/") { p.clone() } else { "$git_dir/$p" }
-    let txt = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } => return "", std.Malformed { .. } => return "" }
-    if txt.len() > 65536 { return "" }
-    txt
+    let full = if p.starts_with("/") {
+        p.clone()
+    } else {
+        if !is_safe_repo_rel_path(p) { return "" }
+        "$git_dir/$p"
+    }
+    let .Some(raw) = read_regular_file_nofollow(full, 65_536) else { return "" }
+    std.text.from_utf8_lossy(raw.view_of())
 }

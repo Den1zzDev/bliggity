@@ -1,6 +1,6 @@
 # Keybindings
 
-Every active binding in `bliggity 0.2.0` across keyboard, modals, and mouse events. Press `?` inside the app for the scrollable, filterable overlay.
+Every active binding in `bliggity 0.3.0` across keyboard, modals, and mouse events. Press `?` inside the app for the dynamic, scrollable, filterable overlay (which reflects `key.<action>` remaps and `command.<key>` custom commands).
 
 ## Global
 
@@ -24,7 +24,7 @@ Every active binding in `bliggity 0.2.0` across keyboard, modals, and mouse even
 | `ctrl+y` | Redo the last undo |
 | `f` | Fetch (on Remotes tab, fetches selected remote) |
 | `p` | Pull |
-| `P` | Push (offers `--force-with-lease` on rejection) |
+| `P` | Push (offers `--force-with-lease` on diverged/stale rejection and `-u` when no upstream is set) |
 | `m` | Operation menu when a merge/rebase/cherry-pick/revert/bisect is active; conflict menu on a conflicted file when clean |
 | `e` | Open selected file in the configured editor (Files, staging, or Diff focus) |
 | `L` | Login menu for GitHub or git.cafe (CLI login, masked token, status) |
@@ -168,15 +168,15 @@ Open by pressing `enter` on a conflicted file. When the last block resolves, the
 
 | Modal | Keys |
 | --- | --- |
-| Help (`?`) | Printable UTF-8 filters with cursor editing, `backspace`/`delete` edit, `j`/`k`/arrows/wheel scroll, `esc`/`?`/`q` close |
-| Command log (`@`) | `j`/`k`/arrows/wheel scroll, `esc`/`@`/`q` close |
+| Help (`?`) | Printable UTF-8 filters with cursor editing (including `q` and `?` while filtering), `backspace`/`delete` edit, `j`/`k`/arrows/wheel scroll, `esc` clears/closes |
+| Command log (`@`) | `j`/`k`/arrows/wheel scroll, `enter` opens full captured output, `esc`/`@`/`q` close |
 | Command output (custom command or auth status) | `j`/`k`/arrows/wheel scroll, `enter`/`esc`/`q` close |
 | Recent repositories (`ctrl+r`) | `j`/`k`/arrows/wheel move, `enter` switches (validates repo and reloads config), `esc` closes |
 | Commit or Amend (`c` / `A` / `w`) | Printable Unicode and bracketed paste, `backspace`/`delete`, cursor keys, `ctrl+u`/`w`/`a`/`e`, `tab` switches summary and body, `enter` submits from summary (`ctrl+enter` submits from body; `enter` inserts newline in body), `ctrl+g` drafts focused field with `ai.command`, `esc` cancels |
 | New branch (`n`) | UTF-8 typing/paste, cursor editing, `enter` creates branch, `esc` cancels |
 | Remote add/edit (`a` / `e`) | UTF-8 typing/paste, `tab` switches fields on Add Remote, `enter` submits, `esc` cancels |
 | New tag (`n` in Tags/Commits) | Tag name and target ref, `tab` switches fields, `enter` creates, `esc` cancels |
-| Confirm modals (`d`, remove remote, reset hard, force push, undo, delete tag) | `y` or `enter` confirms, `n` or `esc` cancels |
+| Confirm modals (`d`, remove remote, reset hard, force push, set upstream, undo, delete tag) | `y`/`Y` or `enter` confirms, `n`/`N` or `esc` cancels |
 | Menus (Reset, Stash, Conflict, Operation, Auth) | `j`/`k`/arrows/wheel move, `enter` selects, `esc` cancels |
 | Undo picker (`ctrl+z`) | `j`/`k`/arrows/wheel move, `enter` opens confirmation, `esc` cancels |
 | Rebase plan (`i`) | See Rebase plan modal above |
@@ -186,4 +186,4 @@ Open by pressing `enter` on a conflicted file. When the last block resolves, the
 
 `key.<action>` remaps `quit`, `refresh`, `file_filter`, `toggle_fullscreen`, `conflict_menu`, `login`, `fetch`, `pull`, `push`, `command_log`, and `editor`. `command.<key>` binds a key spec to a shell command; custom commands take precedence over built-ins and open the output viewer when finished.
 
-Key specs accept a single character (case-sensitive) or `space`, `enter`/`return`, `tab`, `esc`/`escape`, `backspace`, `delete`/`del`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`/`pgup`, and `pagedown`/`pgdn`, with optional `ctrl+` (`c-`) or `alt+` (`a-`) prefixes. `shift+` (`s-`) is stripped during parsing, so write uppercase single characters (for example `Q` or `E`) directly.
+Key specs accept a single character (case-sensitive) or `space`, `enter`/`return`, `tab`, `backtab`, `esc`/`escape`, `backspace`, `insert`, `delete`/`del`, `up`, `down`, `left`, `right`, `home`, `end`, `pageup`/`pgup`, `pagedown`/`pgdn`, and `f1` through `f12`, with optional `ctrl+` (`c-`), `alt+` (`a-`), or `shift+` (`s-`) prefixes. `shift+` / `s-` is enforced against `MOD_SHIFT`, and `ctrl+` / `alt+` letter matching is case-insensitive.

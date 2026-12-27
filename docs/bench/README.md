@@ -26,14 +26,14 @@ In that command, `bench.py`'s `--ziggity` flag points to `bliggity`, and `--lazy
 
 ## Snapshot
 
-[results.json](results.json) records the 2026-12-25 Linux `x86_64` run comparing `bliggity 0.2.0` (Blood `0.0.22`, `2,442,008 B`, static musl) against `ziggity 0.77.0-dev` (`2,464,360 B`, static `ReleaseSafe`, byte-identical to the `0.1.0` baseline). No macOS benchmarks exist because the maintainer does not own a Mac.
+[results.json](results.json) records the 2026-12-27 Linux `x86_64` run comparing `bliggity 0.3.0` (Blood `0.0.22`, `2,039,680 B`, static musl) against `ziggity 0.77.0-dev` (`2,464,360 B`, static `ReleaseSafe`, byte-identical to the `0.1.0` and `0.2.0` baselines). No macOS benchmarks exist because the maintainer does not own a Mac.
 
-- Binary size: `2.33 MiB` (`2,442,008 B`) for `bliggity 0.2.0` (`+459,304 B` / `+23.2%` vs `0.1.0` at `1,982,704 B`, `+50,984 B` vs Blood `0.0.20` at `2,391,024 B`) and `2.35 MiB` (`2,464,360 B`) for `ziggity`.
+- Binary size: `1.95 MiB` (`2,039,680 B`) for `bliggity 0.3.0` (`-402,328 B` / `-16.5%` vs `0.2.0` at `2,442,008 B`, `-424,680 B` / `-17.2%` vs `ziggity` at `2,464,360 B`, `+56,976 B` vs `0.1.0` at `1,982,704 B`).
 - Dynamic libraries: `0` for both.
-- Median startup across 30 runs: `0.109 ms` (min `0.101 ms`, p90 `0.114 ms`) for `bliggity 0.2.0` (`0.130 ms` in `0.1.0`) and `0.171 ms` (min `0.162 ms`, p90 `0.197 ms`) for `ziggity`.
-- Git subprocesses to load repository: `0` for `bliggity 0.2.0` and `20` for `ziggity`.
-- Peak parallel git processes: `0` for `bliggity 0.2.0` and `6` for `ziggity`.
-- Settled median RSS: `3.86 MiB` (range `3.86` to `3.87 MiB`) for `bliggity 0.2.0` (`+0.72 MiB` / `+22.9%` vs `0.1.0` at `3.14 MiB`) and `11.82 MiB` (range `11.81` to `11.96 MiB`) for `ziggity`.
-- Median of per-run peak RSS: `7.39 MiB` (range `6.69` to `8.16 MiB`) for `bliggity 0.2.0` (`+2.51 MiB` / `+51.4%` vs `0.1.0` at `4.88 MiB`) and `11.82 MiB` (range `11.81` to `11.96 MiB`) for `ziggity`.
-- Git subprocesses over 10 seconds idle: `0` for `bliggity 0.2.0` and `34` for `ziggity`.
-- Own CPU and total CPU over 10 seconds: `0 ms` and `0 ms` for `bliggity 0.2.0`, and `0 ms` and `168.9 ms` for `ziggity`.
+- Median startup across 30 runs: `0.098 ms` (min `0.091 ms`, p90 `0.120 ms`) for `bliggity 0.3.0` (`0.109 ms` in `0.2.0`, `0.130 ms` in `0.1.0`) and `0.173 ms` (min `0.159 ms`, p90 `0.202 ms`) for `ziggity`.
+- Git subprocesses to load repository: `0` for `bliggity 0.3.0` and `20` for `ziggity`.
+- Peak parallel git processes: `0` for `bliggity 0.3.0` and `6` for `ziggity`.
+- Settled median RSS: `3.71 MiB` (range `3.70` to `3.71 MiB`) for `bliggity 0.3.0` (`-0.15 MiB` vs `0.2.0` at `3.86 MiB`) and `11.88 MiB` (range `11.82` to `13.90 MiB`) for `ziggity`.
+- Median of per-run peak RSS: `6.05 MiB` (range `4.73` to `7.02 MiB`) for `bliggity 0.3.0` (`-1.34 MiB` / `-18.1%` vs `0.2.0` at `7.39 MiB`) and `13.25 MiB` (range `11.82` to `15.21 MiB`) for `ziggity`.
+- Git subprocesses over 10 seconds idle: `0` for `bliggity 0.3.0` and `38` for `ziggity`.
+- Own CPU and total CPU over 10 seconds: `0 ms` and `0 ms` for `bliggity 0.3.0`, and `0 ms` and `171.9 ms` for `ziggity`.

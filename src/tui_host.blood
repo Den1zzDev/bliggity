@@ -47,11 +47,15 @@ pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCt
 
         while !app.quit && h.is_tty() {
             app.maybe_auto_fetch(h.now())
-            // Send queued jobs to the background worker.
-            while app.pending_jobs.len() > 0 {
-                let job = app.pending_jobs.remove(0) catch { std.NotFound { .. } => break }
-                let _ = job_chan.try_send(move job)
-                inflight += 1
+            // Send queued jobs to the background worker without O(n^2) remove(0).
+            if app.pending_jobs.len() > 0 {
+                let batch = std.mem.replace(mut app.pending_jobs, [])
+                for job in batch {
+                    if job_chan.try_send(job.clone()) is .Ok(()) {
+                        inflight += 1
+                        dirty = true
+                    }
+                }
             }
             // Collect finished jobs (the worker wakes poll_host through WakeChannel).
             while true {
@@ -65,8 +69,9 @@ pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCt
                     .Err(_) => break,
                 }
             }
-            if inflight > 0 {
+            if inflight > 0 && app.busy_label.is_empty() {
                 app.busy_label = "${inflight} background operation(s) running"
+                dirty = true
             }
 
             if dirty {
@@ -207,7 +212,7 @@ pub fn run_tui(mut app: App) -> u8 needs { terminal.HostSys, terminal.TermWakeCt
                 }
                 dirty = true
             }
-            if animate && !got_input && ready == 0 && inflight == 0 {
+            if animate && !got_input && (ready == 0 || ready == terminal.WAIT_WAKE) {
                 app.donut_frame = app.donut_frame.wrapping_add(1)
                 dirty = true
             }

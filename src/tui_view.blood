@@ -45,6 +45,7 @@ pub fn draw_app(app: App, mut v: tui.View<AppMsg>) {
         .ConfirmDeleteBranch => draw_confirm_modal(mut v, p, "Delete Branch", "Force delete branch ${app.confirm_target}? (y/n)"),
         .ConfirmDropStash => draw_confirm_modal(mut v, p, "Drop Stash", "Drop ${app.confirm_target}? (y/n)"),
         .ConfirmForcePush => draw_confirm_modal(mut v, p, "Push Rejected", "Retry with --force-with-lease? (y/n)"),
+        .ConfirmSetUpstream => draw_confirm_modal(mut v, p, "No Upstream Branch", "Push with -u ${app.confirm_target} ${app.confirm_label}? (y/n)"),
         .ConfirmHardReset => draw_confirm_modal(mut v, p, "Confirm Hard Reset", "Hard reset to ${short_hash_of(app.confirm_target)}? Discards ALL uncommitted changes! (y/n)"),
         .ResetMenu => draw_menu_modal(mut v, p, "Reset Commit", ["Soft (keep staged)", "Mixed (keep unstaged)", "Hard (discard all)"], app.modal_cursor),
         .StashMenu => draw_menu_modal(mut v, p, "Stash Menu", ["Stash tracked changes", "Stash including untracked", "Stash keeping index"], app.modal_cursor),
@@ -109,8 +110,9 @@ priv fn draw_files_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u16) 
     let f_tag = if app.file_filter is .All { "" } else { " [${app.file_filter.label()}]" }
     let q_tag = if app.filter_active { " /${with_cursor_marker(app.filter_query, app.filter_cursor)}" } else if !app.filter_query.is_empty() { " /${app.filter_query}" } else { "" }
 
+    let trunc_tag = if app.summary.untracked_truncated { "+" } else { "" }
     v.col_keyed("p_files", width: .Fill, height: .fixed(h), border: .Rounded, border_color: bc, padding: .x(1)) { v =>
-        v.text_untrusted(single_line("2 Files (${vis.len()})$f_tag$q_tag"), foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
+        v.text_untrusted(single_line("2 Files (${vis.len()}$trunc_tag)$f_tag$q_tag"), foreground: tui.Color.palette(if active { p.accent } else { p.title }), bold: active)
         if vis.len() == 0 {
             v.text("  clean", foreground: tui.Color.palette(p.muted))
         } else if app.config.show_file_tree && app.file_tree.len() > 0 {
@@ -176,14 +178,19 @@ priv fn draw_branches_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u1
                     let is_sel = i == app.branch_sel
                     let bg = if is_sel { tui.Color.palette(if active { p.selected_bg } else { p.inactive_selected_bg }) } else { tui.Color.default() }
                     let mark = if b.current { "* " } else { "  " }
-                    let pr_tag = match find_pr_for_branch(app.prs, b.name) {
-                        .Some(pr) => " #${pr.number}:${pr.state.badge()}",
-                        .None => "",
-                    }
+                    let pr_opt = find_pr_for_branch(app.prs, b.name)
                     let ab = if b.gone { " [gone]" } else if b.ahead > 0 || b.behind > 0 { " ↑${b.ahead}↓${b.behind}" } else { "" }
                     let fg = if is_sel { tui.Color.palette(p.selected_fg) } else if b.current { tui.Color.palette(p.active) } else { tui.Color.palette(p.title) }
                     v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
-                        v.text_untrusted("$mark${single_line(b.name)}$ab$pr_tag", foreground: fg, background: bg)
+                        if pr_opt is .Some(pr) {
+                            let pr_fg = if is_sel { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(pr.state.color_index(p)) }
+                            v.rich { v =>
+                                v.span("$mark${single_line(b.name)}$ab ", tui.Style { foreground: fg, background: bg })
+                                v.span("#${pr.number}:${pr.state.badge()}", tui.Style { foreground: pr_fg, background: bg })
+                            }
+                        } else {
+                            v.text_untrusted("$mark${single_line(b.name)}$ab", foreground: fg, background: bg)
+                        }
                     }
                 }
             }
@@ -234,13 +241,17 @@ priv fn draw_commits_panel(app: App, mut v: tui.View<AppMsg>, p: Palette, h: u16
             let hash_fg = if c.unpushed { tui.Color.palette(p.unstaged) } else { tui.Color.palette(p.hash) }
             let subj_fg = if is_sel { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }
             let init = author_initials(c.author)
-            let g_txt = if show_graph && i < app.graph_rows.len() { "${app.graph_rows[i].text} " } else { "" }
+            let has_graph = show_graph && i < app.graph_rows.len()
             v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
                 v.rich { v =>
                     v.span("${c.short_hash} ", tui.Style { foreground: hash_fg, background: bg })
                     v.span("$init ", tui.Style { foreground: tui.Color.palette(c.author_color), background: bg })
-                    if !g_txt.is_empty() {
-                        v.span(g_txt, tui.Style { foreground: tui.Color.palette(c.author_color), background: bg })
+                    if has_graph {
+                        for gl in app.graph_rows[i].glyphs {
+                            let gc = if gl.color == 0 { c.author_color } else { gl.color }
+                            v.span(gl.ch, tui.Style { foreground: tui.Color.palette(gc), background: bg })
+                        }
+                        v.span(" ", tui.Style { foreground: subj_fg, background: bg })
                     }
                     v.span(single_line(c.subject), tui.Style { foreground: subj_fg, background: bg })
                 }
@@ -553,82 +564,74 @@ priv fn draw_footer(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     }
 }
 
+priv fn fit_modal_size(v: tui.View<AppMsg>, want_w: u16, want_h: u16) -> (u16, u16) {
+    let max_w: u16 = if v.cols > 2 { v.cols - 2 } else { v.cols }
+    let max_h: u16 = if v.rows > 2 { v.rows - 2 } else { v.rows }
+    let w = if want_w < max_w { want_w } else { max_w }
+    let h = if want_h < max_h { want_h } else { max_h }
+    (if w < 20 { max_w } else { w }, if h < 5 { max_h } else { h })
+}
+
 priv fn draw_help_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
-    let entries: Vec<str> = [
-        "1-5         Focus Status / Files / Branches / Commits / Stash",
-        "j / k       Move selection down / up",
-        "h / l       Cycle side panels",
-        "tab         Toggle focus between side panel and Diff",
-        "z           Maximize Diff panel",
-        "|           Side-by-side diff review",
-        "space       Stage/unstage file / checkout branch or tag / apply stash / resolve conflict menu",
-        "a           Stage all changes (Files) / add remote (Remotes)",
-        "c / A / w   Commit / Amend (full message prefilled) / Commit --no-verify",
-        "d           Discard file, hunk, line / delete branch, tag / drop stash / remove remote",
-        "enter       Open line/hunk staging view or per-block conflict resolver",
-        "J / K       Jump next / prev hunk",
-        "i           Interactive rebase plan editor (p/d/s/f/e, r reword, ctrl+j/k move, enter run)",
-        "g           Reset menu (Commits) / Pop stash (Stash)",
-        "t           Revert commit",
-        "T           Tag commit (Commits) / tag actions (Tags: n new, d delete, P push)",
-        "e           Open selected file in editor (editor_command / editor_preset / $$EDITOR)",
-        "m           Merge/rebase/cherry-pick continue, skip, abort; resolve conflicts",
-        "ctrl+l      Full-screen commit graph viewer",
-        "ctrl+r      Switch recent repositories",
-        "ctrl+w      Toggle soft wrap",
-        "ctrl+z      Undo picker (HEAD reflog, reset --soft)",
-        "ctrl+y      Redo last undo",
-        "f / p / P   Fetch / Pull / Smart Push (--force-with-lease)",
-        "s           Sort branches / Stash menu",
-        "@           Command log overlay",
-        "R           Refresh repo in-process via bit",
-        "y           Yank path / branch / commit hash",
-        "L           Login / auth (GitHub, git.cafe)",
-        "? / q       Close help / Quit",
-    ]
-    v.overlay("ov_help", width: .fixed(72), height: .fixed(22), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let entries = build_help_entries(app.config)
+    let (ow, oh) = fit_modal_size(v, 76u16, 22u16)
+    let list_h: u64 = if oh > 3 { (oh - 3).to_u64() } else { 1 }
+    v.overlay("ov_help", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
             let q = if app.help_query.is_empty() { "" } else { "  [filter: ${with_cursor_marker(app.help_query, app.help_cursor)}]" }
-            v.text_untrusted(single_line("Keybindings$q (esc/? to close, type to filter)"), foreground: tui.Color.palette(p.accent), bold: true)
+            v.text_untrusted(single_line("Keybindings$q (esc to close, type to filter)"), foreground: tui.Color.palette(p.accent), bold: true)
             let filtered: Vec<str> = []
             for e in entries {
                 if !app.help_query.is_empty() && !contains_icase(e, app.help_query) { continue }
                 filtered.push(e.clone())
             }
-            let h_start = window_start(app.modal_scroll, filtered.len(), 19)
-            let h_end = std.num.min(h_start + 19, filtered.len())
+            let h_start = window_start(app.modal_scroll, filtered.len(), list_h)
+            let h_end = std.num.min(h_start + list_h, filtered.len())
             for hi in h_start..h_end {
-                v.text(filtered[hi], foreground: tui.Color.palette(p.title))
+                v.text_untrusted(single_line(filtered[hi]), foreground: tui.Color.palette(p.title))
             }
         }
     }
 }
 
 priv fn draw_command_log_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
-    v.overlay("ov_log", width: .fixed(84), height: .fixed(20), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 88u16, 20u16)
+    let list_h: u64 = if oh > 4 { (oh - 4).to_u64() } else { 1 }
+    v.overlay("ov_log", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
-            v.text("Command Log (${app.command_log.len()} git calls; reads run in-process via bit)", foreground: tui.Color.palette(p.accent), bold: true)
+            v.text("Command Log (${app.command_log.len()} calls; enter:output, esc:close)", foreground: tui.Color.palette(p.accent), bold: true)
             if app.command_log.len() == 0 {
                 v.text("  0 git subprocesses spawned!", foreground: tui.Color.palette(p.active))
             } else {
-                let start = window_start(app.modal_scroll, app.command_log.len(), 17)
-                let end = std.num.min(start + 17, app.command_log.len())
+                let cur = std.num.min(app.modal_cursor, app.command_log.len() - 1)
+                let start = window_start(cur, app.command_log.len(), list_h)
+                let end = std.num.min(start + list_h, app.command_log.len())
                 for i in start..end {
                     let e = app.command_log[i]
-                    let fg = if e.exit_code == 0 { tui.Color.palette(p.title) } else { tui.Color.palette(p.unstaged) }
-                    v.text_untrusted("[${e.exit_code}] ${e.elapsed_ms}ms  ${single_line(e.command)}", foreground: fg)
+                    let is_sel = i == cur
+                    let bg = if is_sel { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
+                    let fg = if is_sel { tui.Color.palette(p.selected_fg) } else if e.exit_code == 0 { tui.Color.palette(p.title) } else { tui.Color.palette(p.unstaged) }
+                    v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
+                        v.text_untrusted("[${e.exit_code}] ${e.elapsed_ms}ms  ${single_line(e.command)}", foreground: fg, background: bg)
+                    }
                 }
+                let sel_out = app.command_log[cur].output
+                let preview = if sel_out.is_empty() { "  (no output)" } else { "  out: ${single_line(clip_text(sel_out, if ow > 10 { (ow - 10).to_u64() } else { 40 }))}" }
+                v.text_untrusted(preview, foreground: tui.Color.palette(p.muted))
             }
         }
     }
 }
 
 priv fn draw_recent_repos_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
-    v.overlay("ov_recent", width: .fixed(72), height: .fixed(16), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 72u16, 16u16)
+    let list_h: u64 = if oh > 3 { (oh - 3).to_u64() } else { 1 }
+    v.overlay("ov_recent", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
-            v.text("Recent Repositories (enter:switch, esc:close)", foreground: tui.Color.palette(p.accent), bold: true)
-            for i in 0..app.recent_repos.len() {
-                if i >= 12 { break }
+            v.text("Recent Repositories (${app.recent_repos.len()}) (enter:switch, esc:close)", foreground: tui.Color.palette(p.accent), bold: true)
+            let start = window_start(app.modal_cursor, app.recent_repos.len(), list_h)
+            let end = std.num.min(start + list_h, app.recent_repos.len())
+            for i in start..end {
                 let r = app.recent_repos[i]
                 let bg = if i == app.modal_cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
                 let fg = if i == app.modal_cursor { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }
@@ -642,12 +645,13 @@ priv fn draw_recent_repos_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 
 priv fn draw_commit_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let slim = app.config.commit_summary_limit
-    let slen = app.commit_summary.len()
+    let slen = display_width(app.commit_summary)
     let sc = if slen > slim { tui.Color.palette(p.unstaged) } else { tui.Color.palette(p.active) }
     let title = if app.modal is .RebaseReword { "Reword Commit" } else if app.commit_amend { "Amend Commit" } else { "Commit Message" }
     let max_body_col: u64 = 0
     for bl in app.commit_body.lines() {
-        if bl.len() > max_body_col { max_body_col = bl.len() }
+        let bw = display_width(bl)
+        if bw > max_body_col { max_body_col = bw }
     }
     let body_color = if max_body_col > app.config.commit_body_guide { tui.Color.palette(p.warning) } else { tui.Color.palette(p.muted) }
     let (sum_marked, _) = marked_lines_with_cursor(app.commit_summary, app.commit_cursor)
@@ -659,7 +663,8 @@ priv fn draw_commit_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let (body_lines, body_cur_line) = marked_lines_with_cursor(app.commit_body, app.commit_body_cursor)
     let b_start = if body_cur_line > 2 { body_cur_line - 2 } else { 0 }
     let b_end = std.num.min(b_start + 6, body_lines.len())
-    v.overlay("ov_commit", width: .fixed(76), height: .fixed(14), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 76u16, 14u16)
+    v.overlay("ov_commit", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text("$title  (tab:field  enter:commit  esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
             v.text("Summary ($slen/$slim):", foreground: sc)
@@ -681,7 +686,8 @@ priv fn draw_rebase_reword_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) 
 }
 
 priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt: str, value: str, cursor: u64) {
-    v.overlay("ov_input", width: .fixed(60), height: .fixed(7), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 60u16, 7u16)
+    v.overlay("ov_input", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.accent), bold: true)
             v.text(prompt, foreground: tui.Color.palette(p.muted))
@@ -693,7 +699,8 @@ priv fn draw_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: s
 priv fn draw_two_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, title: str, prompt1: str, prompt2: str) {
     let c1 = tui.Color.palette(if !app.input_focus_alt { p.accent } else { p.muted })
     let c2 = tui.Color.palette(if app.input_focus_alt { p.accent } else { p.muted })
-    v.overlay("ov_input2", width: .fixed(64), height: .fixed(9), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 64u16, 9u16)
+    v.overlay("ov_input2", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text_untrusted(single_line("$title  (tab:field  enter:confirm  esc:cancel)"), foreground: tui.Color.palette(p.accent), bold: true)
             v.text(prompt1, foreground: c1)
@@ -706,11 +713,13 @@ priv fn draw_two_input_modal(app: App, mut v: tui.View<AppMsg>, p: Palette, titl
 
 priv fn draw_output_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let lines = app.modal_output.lines()
-    v.overlay("ov_output", width: .fixed(90), height: .fixed(22), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 90u16, 22u16)
+    let list_h: u64 = if oh > 3 { (oh - 3).to_u64() } else { 1 }
+    v.overlay("ov_output", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
             v.text_untrusted(single_line("${clip_text(app.modal_title, 72)}  (j/k:scroll  esc:close)"), foreground: tui.Color.palette(p.accent), bold: true)
-            let start = window_start(app.modal_scroll, lines.len(), 19)
-            let end = std.num.min(start + 19, lines.len())
+            let start = window_start(app.modal_scroll, lines.len(), list_h)
+            let end = std.num.min(start + list_h, lines.len())
             for li in start..end {
                 v.text_untrusted(single_line(lines[li]), foreground: tui.Color.palette(p.title))
             }
@@ -719,11 +728,13 @@ priv fn draw_output_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 }
 
 priv fn draw_undo_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
-    v.overlay("ov_undo", width: .fixed(84), height: .fixed(20), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 84u16, 20u16)
+    let list_h: u64 = if oh > 3 { (oh - 3).to_u64() } else { 1 }
+    v.overlay("ov_undo", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
             v.text("Undo via HEAD reflog (enter:select  esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
-            let start = window_start(app.modal_cursor, app.undo_entries.len(), 17)
-            let end = std.num.min(start + 17, app.undo_entries.len())
+            let start = window_start(app.modal_cursor, app.undo_entries.len(), list_h)
+            let end = std.num.min(start + list_h, app.undo_entries.len())
             for i in start..end {
                 let e = app.undo_entries[i]
                 let bg = if i == app.modal_cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
@@ -737,7 +748,8 @@ priv fn draw_undo_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 }
 
 priv fn draw_confirm_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, msg: str) {
-    v.overlay("ov_confirm", width: .fixed(60), height: .fixed(6), border: .Rounded, border_color: tui.Color.palette(p.warning), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 60u16, 6u16)
+    v.overlay("ov_confirm", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.warning), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.warning), bold: true)
             v.text_untrusted(single_line(msg), foreground: tui.Color.palette(p.title))
@@ -746,15 +758,15 @@ priv fn draw_confirm_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, msg:
 }
 
 priv fn draw_menu_modal(mut v: tui.View<AppMsg>, p: Palette, title: str, items: [str], cursor: u64) {
-    let h = (items.len() + 4).to_u16()
-    v.overlay("ov_menu", width: .fixed(56), height: .fixed(h), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 56u16, (items.len() + 4).to_u16())
+    v.overlay("ov_menu", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
             v.text_untrusted(single_line(title), foreground: tui.Color.palette(p.accent), bold: true)
             for i in 0..items.len {
                 let bg = if i == cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }
                 let fg = if i == cursor { tui.Color.palette(p.selected_fg) } else { tui.Color.palette(p.title) }
                 v.row(width: .Fill, height: .fixed(1), background: bg) { v =>
-                    v.text("  ${items[i]}", foreground: fg, background: bg)
+                    v.text_untrusted(single_line("  ${items[i]}"), foreground: fg, background: bg)
                 }
             }
         }
@@ -770,11 +782,11 @@ priv fn draw_auth_menu_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 
 priv fn draw_auth_token_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
     let masked = ""
-    let d: [u8] = app.input_text
-    let mut_cap = std.num.min(d.len, 64)
-    for _ in 0..mut_cap { masked.push("•") }
+    let n_chars = std.num.min(scalar_len(app.input_text), 64)
+    for _ in 0..n_chars { masked.push("•") }
     let shown = if masked.is_empty() { "_" } else { "${masked}${if app.input_cursor < app.input_text.len() { "│" } else { "_" }}" }
-    v.overlay("ov_token", width: .fixed(68), height: .fixed(8), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 68u16, 8u16)
+    v.overlay("ov_token", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill, gap: 1) { v =>
             v.text_untrusted(single_line("Personal access token: ${app.auth_host} (enter:save  esc:cancel)"), foreground: tui.Color.palette(p.accent), bold: true)
             v.text("Token is stored by ${app.auth_cli} or git credential helper, never in repo config.", foreground: tui.Color.palette(p.muted))
@@ -784,11 +796,13 @@ priv fn draw_auth_token_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
 }
 
 priv fn draw_rebase_modal(app: App, mut v: tui.View<AppMsg>, p: Palette) {
-    v.overlay("ov_rebase", width: .fixed(76), height: .fixed(18), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
+    let (ow, oh) = fit_modal_size(v, 76u16, 18u16)
+    let list_h: u64 = if oh > 4 { (oh - 4).to_u64() } else { 1 }
+    v.overlay("ov_rebase", width: .fixed(ow), height: .fixed(oh), border: .Rounded, border_color: tui.Color.palette(p.accent), background: tui.Color.palette(0), padding: .x(1)) { v =>
         v.col(width: .Fill, height: .Fill) { v =>
             v.text("Rebase Plan (p:pick d:drop s:squash f:fixup e:edit r:reword ctrl+j/k:move enter:run esc:cancel)", foreground: tui.Color.palette(p.accent), bold: true)
-            let start = window_start(app.rebase_cursor, app.rebase_items.len(), 14)
-            let end = std.num.min(start + 14, app.rebase_items.len())
+            let start = window_start(app.rebase_cursor, app.rebase_items.len(), list_h)
+            let end = std.num.min(start + list_h, app.rebase_items.len())
             for i in start..end {
                 let it = app.rebase_items[i]
                 let bg = if i == app.rebase_cursor { tui.Color.palette(p.selected_bg) } else { tui.Color.default() }

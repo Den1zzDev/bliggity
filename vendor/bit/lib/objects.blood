@@ -477,6 +477,57 @@ priv fn place_in(mut store: Store, i: u64, id: Oid) -> Option<Place> needs { std
     if ready(mut store, i, false)? { .Some(Place { pack: i, offset }) } else { .None }
 }
 
+/// Reads a blob object, returning `.None` if missing, non-blob, or larger than `max_bytes`.
+/// Checks loose headers (prefix inflate) and non-delta pack entry sizes before full decompression.
+pub fn read_blob_capped(mut store: Store, id: Oid, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } fails { Pass } {
+    if find_multi(store, id)? is .Some(found) {
+        if ready(mut store, found.pack, false)? {
+            return read_packed_blob_capped(mut store, found, max_bytes)?
+        }
+    }
+    if store.last < store.packs.len() && place_in(mut store, store.last, id)? is .Some(found) {
+        return read_packed_blob_capped(mut store, found, max_bytes)?
+    }
+    if read_loose_blob_capped(store.dir, id, max_bytes)? is .Some(b) { return .Some(b) }
+    let .Some(found) = place(mut store, id)? else { return .None }
+    read_packed_blob_capped(mut store, found, max_bytes)?
+}
+
+priv fn read_packed_blob_capped(mut store: Store, at: Place, max_bytes: u64) -> Option<Vec<u8>> fails { Pass } {
+    let pack = store.packs[at.pack]
+    let d: [u8] = pack.pack.view_of()
+    let e: PackEntry = read_entry(pack, d, at.offset)?
+    // Non-delta entry: check type and exact uncompressed size before inflating.
+    if e.base.is_none() {
+        if e.form != 3 || e.size > max_bytes { return .None }
+    }
+    let obj = store.take(at)?
+    if !(obj.kind is .Blob) || obj.data.len() > max_bytes { return .None }
+    .Some(obj.data)
+}
+
+priv fn read_loose_blob_capped(dir: str, id: Oid, max_bytes: u64) -> Option<Vec<u8>> needs { std.os.Libc } fails { Pass } {
+    let hex: str = id.hex()
+    let .Some(raw) = read_small("$dir/${hex[0..2]}/${hex[2..]}", max_bytes + 4096)? else { return .None }
+    let scratch = std.compress.deflate.InflateScratch.new()
+    let head_buf: Vec<u8> = []
+    let rv = raw.view_of()
+    try {
+        let _ = std.compress.deflate.inflate_zlib_prefix_with_scratch_into(rv[0..std.num.min(rv.len, 128)], std.compress.deflate.Options { max_out: 48, size_hint: 48 }, mut scratch, mut head_buf)?
+    } catch { _ => return .None }
+    let end = std.bytes.find_byte(head_buf, 0, head_buf.len(), 0)
+    if end >= head_buf.len() { return .None }
+    let head = text(head_buf.view_of()[0..end])?
+    if !head.starts_with("blob ") { return .None }
+    let sz_str = head[5..head.len()]
+    let sz = std.num.parse_u64(sz_str) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    if sz > max_bytes { return .None }
+    let data: Vec<u8> = []
+    inflate(raw, max_bytes + end + 1, mut scratch, mut data)?
+    if data.len() != end + 1 + sz { fail Pass {} }
+    .Some(std.slice.to_vec(data.view_of()[end + 1..]))
+}
+
 /// Reads an object, or raises [[Pass]] when it isn't here (git may then fetch it).
 pub fn read_object(mut store: Store, id: Oid) -> Object needs { std.os.Libc } fails { Pass } {
     if find_multi(store, id)? is .Some(found) {

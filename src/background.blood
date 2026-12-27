@@ -18,6 +18,10 @@ pub const BG_PR_GITCAFE: u8 = 13;
 pub const BG_CUSTOM_COMMAND: u8 = 14;
 pub const BG_AI: u8 = 15;
 pub const BG_AUTH_OUTPUT: u8 = 16;
+pub const BG_PUSH_SET_UPSTREAM: u8 = 17;
+pub const BG_GRAPH_VIEWER: u8 = 18;
+pub const BG_PREPARE_COMMIT_MSG: u8 = 19;
+pub const BG_MARKED_DIFF: u8 = 20;
 
 pub struct BgJob {
     pub id: u64 = 0
@@ -32,6 +36,8 @@ pub struct BgJob {
     pub env_entries: Vec<str> = []
     pub cleanup: Vec<str> = []
     pub timeout_ms: u64 = 30_000
+    pub repo_gen: u64 = 0
+    pub expected_gen: u64 = 0
     /// Extra context: success toast, PR provider metadata, AI field, or modal title.
     pub context: str = ""
 }
@@ -46,6 +52,8 @@ pub struct BgResult {
     pub context: str = ""
     pub elapsed_ms: u64 = 0
     pub failed_to_spawn: bool = false
+    pub repo_gen: u64 = 0
+    pub expected_gen: u64 = 0
     pub cleanup: Vec<str> = []
 }
 
@@ -99,6 +107,7 @@ pub fn make_git_job(mut app: App, args: Vec<str>, kind: u8, context: str) -> BgJ
         cwd: app.summary.root.clone(),
         label: "git ${std.text.join(args, " ")}",
         timeout_ms: if is_net { 120_000 } else { 30_000 },
+        repo_gen: app.repo_gen,
         context: context.clone(),
     }
 }
@@ -108,9 +117,7 @@ pub fn make_git_job(mut app: App, args: Vec<str>, kind: u8, context: str) -> BgJ
 pub fn App.dispatch_job(mut app: App, move job: BgJob) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     let prepared = prepare_bg_job(move job)
     if app.bg_enabled {
-        if app.busy_label.is_empty() {
-            app.busy_label = "queued ${prepared.label}"
-        }
+        app.busy_label = "queued ${prepared.label}"
         app.pending_jobs.push(move prepared)
     } else {
         let result = run_bg_job_blocking(prepared)
@@ -120,19 +127,21 @@ pub fn App.dispatch_job(mut app: App, move job: BgJob) needs { std.os.Libc, lib.
 
 /// Runs a job synchronously with captured output and stdin support (worker or headless path).
 pub fn run_bg_job_blocking(job: BgJob) -> BgResult needs { std.sys.Process } {
-    let cmd = build_bg_command(job.clone())
+    let cmd = build_bg_command(job)
     let result = BgResult {
         id: job.id,
         kind: job.kind,
         label: job.label.clone(),
         context: job.context.clone(),
+        repo_gen: job.repo_gen,
+        expected_gen: job.expected_gen,
         cleanup: job.cleanup.clone(),
     }
     if !job.stdin_data.is_empty() {
         let child = std.sys.spawn_stdin(cmd) catch { std.sys.IoError { .. } => {
             return BgResult {
                 id: result.id, kind: result.kind, label: result.label, context: result.context,
-                failed_to_spawn: true, cleanup: result.cleanup,
+                failed_to_spawn: true, repo_gen: result.repo_gen, expected_gen: result.expected_gen, cleanup: result.cleanup,
             }
         } }
         let data = std.bytes.of_str(job.stdin_data)
@@ -141,14 +150,14 @@ pub fn run_bg_job_blocking(job: BgJob) -> BgResult needs { std.sys.Process } {
             child.abort()
             return BgResult {
                 id: result.id, kind: result.kind, label: result.label, context: result.context,
-                failed_to_spawn: true, cleanup: result.cleanup,
+                failed_to_spawn: true, repo_gen: result.repo_gen, expected_gen: result.expected_gen, cleanup: result.cleanup,
             }
         }
         child.close_stdin()
         let out = try { child.close()? } catch { std.sys.IoError { .. } => {
             return BgResult {
                 id: result.id, kind: result.kind, label: result.label, context: result.context,
-                failed_to_spawn: true, cleanup: result.cleanup,
+                failed_to_spawn: true, repo_gen: result.repo_gen, expected_gen: result.expected_gen, cleanup: result.cleanup,
             }
         } }
         finish_result_from_output(result, out.status, out.stdout, out.stderr, out.elapsed_ms)
@@ -159,7 +168,7 @@ pub fn run_bg_job_blocking(job: BgJob) -> BgResult needs { std.sys.Process } {
             std.sys.IoError { .. } => {
                 return BgResult {
                     id: result.id, kind: result.kind, label: result.label, context: result.context,
-                    failed_to_spawn: true, cleanup: result.cleanup,
+                    failed_to_spawn: true, repo_gen: result.repo_gen, expected_gen: result.expected_gen, cleanup: result.cleanup,
                 }
             }
         }
@@ -179,29 +188,51 @@ pub fn finish_result_from_output(base: BgResult, status: std.sys.Exit, stdout: s
         context: base.context.clone(),
         elapsed_ms: elapsed_ms,
         failed_to_spawn: base.failed_to_spawn,
+        repo_gen: base.repo_gen,
+        expected_gen: base.expected_gen,
         cleanup: base.cleanup.clone(),
     }
 }
 
+/// True only for push rejections caused by remote history divergence (where --force-with-lease applies).
 pub fn push_rejected_message(err: str) -> bool {
-    contains_icase(err, "non-fast-forward") || contains_icase(err, "fetch first") || contains_icase(err, "rejected")
+    if contains_icase(err, "non-fast-forward") || contains_icase(err, "fetch first") {
+        return true
+    }
+    contains_icase(err, "[rejected]") && (contains_icase(err, "tip of your current branch is behind") || contains_icase(err, "stale info"))
+}
+
+/// True when `git push` failed because the current branch has no upstream configured.
+pub fn push_no_upstream_message(err: str) -> bool {
+    contains_icase(err, "no upstream branch") || contains_icase(err, "has no upstream")
+}
+
+priv fn push_command_log(mut app: App, move entry: CommandLogEntry) {
+    app.command_log.push(move entry)
+    if app.command_log.len() > 200 {
+        let _ = try { app.command_log.remove(0)? } catch { std.NotFound { .. } => CommandLogEntry { command: "", exit_code: 0, elapsed_ms: 0, output: "" } }
+    }
 }
 
 /// Applies a finished job result to App: logs the command, updates toasts/modals, refreshes.
 pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, lib.ReadSys, lib.StatSys, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
     if result.cleanup.len() > 0 { cleanup_bg_files(result.cleanup) }
-    let combined = if !result.stderr.is_empty() { result.stderr.clone() } else { result.stdout.clone() }
+    // Drop stale results from a repository we switched away from via ctrl+r.
+    if result.repo_gen != app.repo_gen {
+        return
+    }
+    let combined = combine_output(result.stdout, result.stderr)
     if result.failed_to_spawn {
-        app.command_log.push(CommandLogEntry { command: result.label.clone(), exit_code: -1, elapsed_ms: 0, output: "failed to spawn command" })
+        push_command_log(mut app, CommandLogEntry { command: result.label.clone(), exit_code: -1, elapsed_ms: 0, output: "failed to spawn command" })
         app.set_toast(clip_text("Failed: ${result.label}", 80), true)
         app.busy_label = ""
         return
     }
-    app.command_log.push(CommandLogEntry {
+    push_command_log(mut app, CommandLogEntry {
         command: result.label.clone(),
         exit_code: result.exit_code,
         elapsed_ms: result.elapsed_ms,
-        output: clip_text(combined.trim().clone(), 400),
+        output: clip_text(combined, 400),
     })
     let ok = result.exit_code == 0
     match result.kind {
@@ -210,7 +241,7 @@ pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, li
                 let msg = if !result.context.is_empty() { result.context.clone() } else { "Done" }
                 app.set_toast(msg, false)
             } else {
-                app.set_toast(clip_text(combined.trim().clone(), 80), true)
+                app.set_toast(clip_text(combined, 80), true)
             }
             app.refresh()
         }
@@ -218,31 +249,44 @@ pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, li
             if ok {
                 app.set_toast("Pushed", false)
                 app.refresh()
+            } else if push_no_upstream_message(result.stderr) {
+                let remote = app.default_remote_name()
+                let branch = app.summary.branch.clone()
+                if !remote.is_empty() && !branch.eq("(detached)") && is_safe_ref_arg(remote) && is_safe_ref_arg(branch) {
+                    app.confirm_target = "$remote"
+                    app.confirm_label = branch
+                    app.modal = .ConfirmSetUpstream
+                } else {
+                    app.set_toast(clip_text(combined, 80), true)
+                }
             } else if push_rejected_message(result.stderr) {
-                app.confirm_target = clip_text(result.stderr.trim().clone(), 70)
+                app.confirm_target = clip_text(combined, 70)
                 app.modal = .ConfirmForcePush
             } else {
-                app.set_toast(clip_text(combined.trim().clone(), 80), true)
+                app.set_toast(clip_text(combined, 80), true)
             }
         }
         BG_PUSH_FORCE => {
             if ok { app.set_toast("Force-pushed with lease", false); app.refresh() }
-            else { app.set_toast(clip_text(combined.trim().clone(), 80), true) }
+            else { app.set_toast(clip_text(combined, 80), true) }
+        }
+        BG_PUSH_SET_UPSTREAM => {
+            if ok {
+                app.set_toast(if !result.context.is_empty() { result.context.clone() } else { "Pushed with upstream set" }, false)
+                app.refresh()
+            } else {
+                app.set_toast(clip_text(combined, 80), true)
+            }
         }
         BG_PR_GITHUB => {
             if ok { app.prs = parse_pr_list_json(std.bytes.of_str(result.stdout)) }
         }
         BG_PR_GITCAFE => {
-            if ok { app.prs = parse_gitcafe_pr_json(std.bytes.of_str(result.stdout), result.context.clone()) }
+            if ok { app.prs = parse_gitcafe_pr_json(std.bytes.of_str(result.stdout), result.context) }
         }
         BG_CUSTOM_COMMAND => {
             app.modal_title = result.label.clone()
-            let text = if !result.stdout.is_empty() && !result.stderr.is_empty() {
-                let joined = result.stdout.clone()
-                joined.push("\n")
-                joined.push(result.stderr.clone())
-                joined
-            } else if !result.stdout.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
+            let text = combine_output(result.stdout, result.stderr)
             app.modal_output = if text.is_empty() { "(no output)" } else { text }
             app.modal_scroll = 0
             app.modal = .CommandOutput
@@ -253,15 +297,25 @@ pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, li
                 let field_body = result.context.eq("body")
                 let clean = sanitize_paste(result.stdout.trim(), field_body).trim().clone()
                 if !clean.is_empty() && app.modal is .Commit {
+                    // Use per-field edit generation so concurrent hook/AI jobs and typing never clobber edits.
                     if field_body {
-                        app.commit_body = clean
-                        app.commit_body_cursor = app.commit_body.len()
+                        if app.commit_body_gen == result.expected_gen {
+                            app.commit_body = clean
+                            app.commit_body_cursor = app.commit_body.len()
+                            app.set_toast("AI drafted the body", false)
+                        } else {
+                            app.set_toast("Skipped AI body: field was edited", false)
+                        }
                     } else {
-                        let lines = clean.lines()
-                        app.commit_summary = if lines.len() > 0 { lines[0].trim().clone() } else { clean }
-                        app.commit_cursor = app.commit_summary.len()
+                        if app.commit_summary_gen == result.expected_gen {
+                            let lines = clean.lines()
+                            app.commit_summary = if lines.len() > 0 { lines[0].trim().clone() } else { clean }
+                            app.commit_cursor = app.commit_summary.len()
+                            app.set_toast("AI drafted the title", false)
+                        } else {
+                            app.set_toast("Skipped AI title: field was edited", false)
+                        }
                     }
-                    app.set_toast("AI drafted the ${result.context}", false)
                 } else if clean.is_empty() {
                     app.set_toast("AI returned an empty response", true)
                 }
@@ -269,14 +323,75 @@ pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, li
                 app.set_toast("AI command failed", true)
             }
         }
+        BG_GRAPH_VIEWER => {
+            if ok {
+                app.graph_viewer_lines = result.stdout.lines()
+                app.graph_viewer_scroll = 0
+                app.graph_viewer_open = true
+            } else {
+                app.set_toast(clip_text(combined, 80), true)
+            }
+        }
+        BG_MARKED_DIFF => {
+            if ok {
+                app.current_diff = parse_unified_diff(result.stdout)
+                if app.side_by_side { app.sbs_rows = build_side_by_side(app.current_diff) }
+            } else {
+                app.set_toast(clip_text(combined, 80), true)
+            }
+        }
+        BG_PREPARE_COMMIT_MSG => {
+            if app.modal is .Commit && !result.context.is_empty() {
+                if read_regular_file_nofollow(result.context, 262_144) is .Some(raw) {
+                    let updated = std.text.from_utf8_lossy(raw.view_of())
+                    let _ = try { std.sys.Fs.remove(result.context)?; true } catch { std.sys.IoError { .. } => false }
+                    if !updated.trim().is_empty() {
+                        let (sum2, body2) = split_commit_message(updated)
+                        if app.commit_summary_gen == result.expected_gen && app.commit_summary.is_empty() && !sum2.is_empty() {
+                            app.commit_summary = sum2
+                            app.commit_cursor = app.commit_summary.len()
+                        }
+                        if app.commit_body_gen == result.expected_gen && app.commit_body.is_empty() && !body2.is_empty() {
+                            app.commit_body = body2
+                            app.commit_body_cursor = app.commit_body.len()
+                        }
+                    }
+                } else {
+                    let _ = try { std.sys.Fs.remove(result.context)?; true } catch { std.sys.IoError { .. } => false }
+                }
+            } else if !result.context.is_empty() {
+                let _ = try { std.sys.Fs.remove(result.context)?; true } catch { std.sys.IoError { .. } => false }
+            }
+        }
         BG_AUTH_OUTPUT => {
-            app.modal_title = if result.context.is_empty() { result.label.clone() } else { result.context.clone() };
-            let text = if !result.stdout.is_empty() && !result.stderr.is_empty() {
-                let joined = result.stdout.clone()
-                joined.push("\n")
-                joined.push(result.stderr.clone())
-                joined
-            } else if !result.stdout.is_empty() { result.stdout.clone() } else { result.stderr.clone() }
+            let is_setup_chain = result.context.starts_with("auth:setup-git:")
+            let chain_host = if is_setup_chain { result.context[15..result.context.len()].clone() } else { "" }
+            // Chain `gh auth setup-git --hostname <host>` without spawning a shell.
+            if ok && is_setup_chain && is_valid_host(chain_host) {
+                app.job_counter += 1
+                let setup_job = BgJob {
+                    id: app.job_counter,
+                    kind: BG_AUTH_OUTPUT,
+                    program: "gh",
+                    args: ["auth", "setup-git", "--hostname", chain_host.clone()],
+                    cwd: app.summary.root.clone(),
+                    label: "gh auth setup-git",
+                    timeout_ms: 15_000,
+                    repo_gen: app.repo_gen,
+                    context: "auth: GitHub token login ($chain_host)",
+                }
+                app.dispatch_job(move setup_job)
+                app.busy_label = ""
+                return
+            }
+            app.modal_title = if is_setup_chain {
+                "GitHub token login ($chain_host)"
+            } else if result.context.is_empty() {
+                result.label.clone()
+            } else {
+                result.context.clone()
+            }
+            let text = combine_output(result.stdout, result.stderr)
             app.modal_output = if text.is_empty() { "(no output)" } else { text }
             app.modal_scroll = 0
             app.modal = .CommandOutput
@@ -287,7 +402,7 @@ pub fn App.finish_bg_job(mut app: App, result: BgResult) needs { std.os.Libc, li
         }
         _ => {
             if ok { app.set_toast(result.context, false) }
-            else { app.set_toast(clip_text(combined.trim().clone(), 80), true) }
+            else { app.set_toast(clip_text(combined, 80), true) }
             app.refresh()
         }
     }

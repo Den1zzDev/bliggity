@@ -5,26 +5,22 @@
 - [maria-rcks/bit](https://github.com/maria-rcks/bit) (`vendor/bit/lib/`) runs Git reads in-process: repository discovery, the object store, packed and loose refs, the index, status diffs, rename detection, commit history, ahead and behind counts, and `xdiff` line diffing with 0 `git` subprocess forks on load or while idle.
 - [maria-rcks/bh](https://github.com/maria-rcks/bh) (`vendor/bh/json.blood`) parses GitHub and git.cafe pull request JSON output in pure Blood.
 
-Both Blood and `bliggity` are pre-1.0 software. `bliggity` spawns `git` for mutating commands, network operations, the full-screen `ctrl+l` graph viewer (`git log --graph`), and `W`-marked branch comparisons (`git diff A...B`). In `0.2.0`, those operations run on a background worker thread so navigation stays responsive.
+Both Blood and `bliggity` are pre-1.0 software. `bliggity` spawns `git` for mutating commands, network operations, the full-screen `ctrl+l` graph viewer (`git log --graph`), and `W`-marked branch comparisons (`git diff A...B`). Since `0.2.0` and expanded in `0.3.0`, all of those operations run on a background worker thread so navigation stays responsive.
 
 > `bliggity` is an independent unofficial fork. It is not affiliated with, endorsed by, or sponsored by Simone Arpe (`ziggity`), `maria-rcks`, or the Blood maintainers.
 
 [![License: GPL-2.0-only](https://img.shields.io/badge/License-GPL--2.0--only-blue.svg)](LICENSE)
 
-## What is new in 0.2.0
+## What is new in 0.3.0
 
-- **Interactive rebase execution:** plan `pick`, `reword`, `edit`, `squash`, `fixup`, and `drop`, reorder with `ctrl+j`/`ctrl+k`, edit reword messages in a multiline dialog, and run through hidden pure-Blood sequence and commit editor helpers. The operation menu (`m`) continues, skips, or aborts merge, rebase, cherry-pick, and revert, and resets bisect.
-- **Per-block conflict resolver:** press `enter` on a conflicted file to walk conflict blocks with `o`/`t`/`b`/`B`/`u` and auto-stage when the last block resolves. Press `space` for whole-file ours, theirs, or mark-resolved.
-- **Non-blocking operations:** fetch, pull, push, merge, rebase, cherry-pick, revert, reset, commit, rebase plans, custom commands, AI drafts, PR queries, and auth commands run on a worker thread and wake the UI through `WakeChannel`.
-- **Undo and amend:** `ctrl+z` opens a HEAD reflog picker with confirmation, `ctrl+y` redoes, amend (`A`) prefills the full commit message and trailers and runs `prepare-commit-msg` when enabled, and `w` commits with `--no-verify`.
-- **UTF-8, paste, and raw paths:** text fields support Unicode cursor editing and bracketed paste. Non-UTF-8 paths pass to Git through `--pathspec-from-file --pathspec-file-nul` `0600` temp files or raw unlink.
-- **Remote and tag actions:** add, edit, remove, and fetch remotes; create, checkout, delete, and push tags; tag from Commits; checkout a commit detached; and open PR or forge compare pages (`o`/`G`).
-- **GitHub and git.cafe login (`L`):** delegates to `gh` and `cafe` CLI login plus Git credential helper setup, with a masked token fallback piped via stdin to `gh auth login --with-token` or `git credential approve`. PR badges load lazily when Branches opens. See [docs/AUTH.md](docs/AUTH.md).
-- **Clean terminal suspend:** interactive editors and login CLIs close `terminal.Host` (restoring cooked termios and exiting alt screen, mouse, and Kitty keyboard modes) and run with `own_group: false` before reopening the TUI.
-- **Mouse and config:** click-to-focus, row selection, tree collapse, split-staging cursor placement, and drag-to-copy via OSC 52. Wired `staging_split`, `editor_command`/presets, `command.<key>`, `key.<action>`, `commit_graph_scope`, opt-in `auto_fetch_ms`, `pr_status`, and optional AI commit drafts.
-- **Theoretical macOS support:** target-gated `_NSGetExecutablePath` (`DarwinExeSys`), `open` browser launch, `blood build` path in `build.sh`, BSD-safe `install.sh`, and `otool -L` / `stat -f%z` in `verify.sh`. Untested because the maintainer does not own a Mac and has no way to test it.
+- **Smaller, faster static binary:** direct `ld.lld` full-LTO linking (`--icf=all`, `MachineOutliner`, `MergeFunctions`), `.blood_blame` string blanking (keeping traps intact), section stripping, and trimming unused `git`/`regex`/`diff`/`walk` deps cut the static musl binary from `2,442,008 B` (`2.33 MiB`) to **`2,039,680 B` (`1.95 MiB`, `-16.5%`)**, peak RSS from `7.39 MiB` to **`6.05 MiB` (`-18.1%`)**, settled RSS from `3.86 MiB` to **`3.71 MiB`**, `--version` startup to **`0.098 ms`**, and PTY first-frame load latency from `3.93 ms` to **`2.58 ms` (`-34.4%`)**.
+- **Correctness fixes:** merge-base-aware `collect_unpushed` on diverged branches, `shift+`/`s-` enforced against `MOD_SHIFT`, staging-mode drag-to-copy (soft-wrap and wide-glyph aware), `command_exists` exec-bit/broken-symlink checks, CRLF/mixed-EOL preservation in conflict resolution, in-process `config.log_order`, first-parent linear check for interactive rebase, `expected_gen` / `repo_gen` guards against clobbering edits or leaking state on `ctrl+r`, and single-line reverse patches on staged new files.
+- **Security & robustness hardening:** raw-byte `O_NOFOLLOW` `unlink_repo_file_nofollow`, shell-free `gh auth login --with-token` + `gh auth setup-git`, `EEXIST` retry loop in `write_private_temp`, bounded `read_regular_file_nofollow` on reflog/stashes/config/AI instructions/rebase `done`, raw `Vec<u8>` conflict/`file_map` keys, and `read_blob_capped` pre-decompression caps in `vendor/bit`.
+- **Non-blocking mutations & hooks:** `prepare-commit-msg`, `git add -A`, checkout, branch create/delete, remote/tag mutations, stash ops, `W` branch diffs, and `ctrl+l` graph loading run on the background worker.
+- **UX & CLI polish:** `bliggity [PATH]` and `-C PATH`, dynamic Help overlay (`?`) reflecting remaps and custom commands, `CommandLogEntry.output` preview + `enter` viewer, per-lane DAG colors, `PrState`-colored PR badges, responsive modals, `RecentRepos` scrolling, nested `.gitignore` / `.git/info/exclude` / `core.excludesFile` / `!negation` with `+` truncation notice, `-u` set-upstream push prompt, uppercase `Y`/`N` confirms, OSC 52 size cap + `$TMUX`/`$STY` passthrough, and atomic XDG recent-repos storage.
+- **CI & tests:** reusable `.github/actions/setup-blood` action with caching, pinned `ubuntu-24.04` runners, `aarch64-apple-darwin` IR smoke check, and 26 tests including a 17-part regression suite verified by mutation probes.
 
-See [docs/features.md](docs/features.md) for panel-by-panel status and remaining gaps.
+See [docs/features.md](docs/features.md) for panel-by-panel status and remaining gaps, and [CHANGELOG.md](CHANGELOG.md) for the full list of changes.
 
 ## Install
 
@@ -45,19 +41,19 @@ Use any other AUR helper (such as `yay`) or clone the AUR repository and run `ma
 ### Arch Linux (`.pkg.tar.zst`)
 
 ```sh
-sudo pacman -U bliggity-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U bliggity-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Debian and Ubuntu (`.deb`)
 
 ```sh
-sudo apt install ./bliggity_0.2.0-1_amd64.deb
+sudo apt install ./bliggity_0.3.0-1_amd64.deb
 ```
 
 ### Fedora, RHEL, and openSUSE (`.rpm`)
 
 ```sh
-sudo dnf install ./bliggity-0.2.0-1.x86_64.rpm
+sudo dnf install ./bliggity-0.3.0-1.x86_64.rpm
 ```
 
 ### Portable tarball or local install
@@ -66,7 +62,7 @@ sudo dnf install ./bliggity-0.2.0-1.x86_64.rpm
 ./scripts/install.sh
 ```
 
-`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.2.0` on Linux `x86_64` to download and SHA-256-verify the release tarball.
+`scripts/install.sh` builds `dist/bliggity` if missing and installs the binary, man page (`man bliggity`), docs, and license files under `~/.local`. Pass `--prefix /usr/local` for a system-wide install, or `--from-release v0.3.0` on Linux `x86_64` to download and SHA-256-verify the release tarball.
 
 ### macOS (theoretical, untested)
 
@@ -94,7 +90,7 @@ cd bliggity
 ./dist/bliggity
 ```
 
-On Linux, `scripts/build-packages.sh` writes `bliggity-0.2.0-linux-x86_64.tar.gz`, `bliggity_0.2.0-1_amd64.deb`, `bliggity-0.2.0-1.x86_64.rpm`, `bliggity-0.2.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. GitHub release assets are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
+On Linux, `scripts/build-packages.sh` writes `bliggity-0.3.0-linux-x86_64.tar.gz`, `bliggity_0.3.0-1_amd64.deb`, `bliggity-0.3.0-1.x86_64.rpm`, `bliggity-0.3.0-1-x86_64.pkg.tar.zst`, and `SHA256SUMS.txt` into `dist/packages/`. GitHub release assets are built natively on Ubuntu, Fedora, and Arch containers by `.github/workflows/release.yml`.
 
 Press `?` inside the app for the searchable keybindings overlay. Press `@` for the command log, which starts at `0 git subprocesses spawned!`. Press `q` to quit.
 
@@ -136,20 +132,20 @@ See [docs/AUTH.md](docs/AUTH.md) for details and upstream references studied.
 
 ## Benchmark and performance identity
 
-The [0.2.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`, comparing `bliggity 0.2.0` (Blood `0.0.22`) against the byte-identical `ziggity 0.77.0-dev` binary from the `0.1.0` baseline:
+The [0.3.0 benchmark snapshot](docs/bench/results.json) was produced by upstream `ziggity`'s `docs/bench/bench.py` (`--reps 3 --window 10`) on the `ziggity` repository at `e0d7f269`, comparing `bliggity 0.3.0` (Blood `0.0.22`) against the byte-identical `ziggity 0.77.0-dev` binary from the `0.1.0` and `0.2.0` baselines:
 
-| Metric | `bliggity 0.2.0` | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
-| --- | ---: | ---: | ---: |
-| Binary size | `2.33 MiB` (`2,442,008 B`) | `1.89 MiB` (`1,982,704 B`) | `2.35 MiB` (`2,464,360 B`) |
-| Dynamic libraries linked | 0 (static musl) | 0 (static musl) | 0 (static) |
-| Process startup (median of 30) | `0.109 ms` | `0.130 ms` | `0.171 ms` |
-| Git subprocesses to load repository | 0 | 0 | 20 |
-| Resident memory once settled | `3.86 MiB` | `3.14 MiB` | `11.82 MiB` |
-| Peak resident memory (median of 3 runs) | `7.39 MiB` | `4.88 MiB` | `11.82 MiB` |
-| Git subprocesses over 10 seconds idle | 0 | 0 | 34 |
-| Total CPU including git children over 10s idle | `0 ms` | `0 ms` | `168.9 ms` |
+| Metric | `bliggity 0.3.0` | `bliggity 0.2.0` | `bliggity 0.1.0` | `ziggity 0.77.0-dev` |
+| --- | ---: | ---: | ---: | ---: |
+| Binary size | `1.95 MiB` (`2,039,680 B`) | `2.33 MiB` (`2,442,008 B`) | `1.89 MiB` (`1,982,704 B`) | `2.35 MiB` (`2,464,360 B`) |
+| Dynamic libraries linked | 0 (static musl) | 0 (static musl) | 0 (static musl) | 0 (static) |
+| Process startup (median of 30) | `0.098 ms` | `0.109 ms` | `0.130 ms` | `0.173 ms` |
+| Git subprocesses to load repository | 0 | 0 | 0 | 20 |
+| Resident memory once settled | `3.71 MiB` | `3.86 MiB` | `3.14 MiB` | `11.88 MiB` |
+| Peak resident memory (median of 3 runs) | `6.05 MiB` | `7.39 MiB` | `4.88 MiB` | `13.25 MiB` |
+| Git subprocesses over 10 seconds idle | 0 | 0 | 0 | 38 |
+| Total CPU including git children over 10s idle | `0 ms` | `0 ms` | `0 ms` | `171.9 ms` |
 
-`bliggity 0.2.0` keeps `0` `git` subprocesses on load and during idle (`0 ms` CPU) because PR badges are lazy and `auto_fetch_ms` defaults to `0`, and `--version` startup improved (`0.130 ms` to `0.109 ms`). Binary size (`+459,304 B`, `+23.2%`), settled RSS (`+0.72 MiB`, `+22.9%`), and peak RSS (`+2.51 MiB`, `+51.4%`) regressed versus `0.1.0` after adding interactive rebase, conflicts, background worker channels, auth, UTF-8 editing, mouse, and Blood `0.0.22`; `bliggity` remains smaller and lower-memory than `ziggity 0.77.0-dev`.
+`bliggity 0.3.0` cuts static binary size by **`-402,328 B` (`-16.5%`)** versus `0.2.0` (now **`-424,680 B` / `-17.2%` smaller** than `ziggity 0.77.0-dev`), lowers peak RSS by **`-1.34 MiB` (`-18.1%`)** and settled RSS by **`-0.15 MiB`**, speeds `--version` startup to **`0.098 ms`**, and keeps `0` `git` subprocesses and `0 ms` CPU while idle.
 
 Reproduce with [docs/bench/README.md](docs/bench/README.md).
 

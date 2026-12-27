@@ -1,8 +1,12 @@
-.TH BLIGGITY 1 "2026-12-25" "bliggity 0.2.0" "User Commands"
+.TH BLIGGITY 1 "2026-12-27" "bliggity 0.3.0" "User Commands"
 .SH NAME
 bliggity \- terminal UI for Git written in Blood
 .SH SYNOPSIS
 .B bliggity
+[\fIPATH\fR]
+.br
+.B bliggity
+\fB\-C\fR \fIPATH\fR
 .br
 .B bliggity
 [\fB\-h\fR|\fB\-\-help\fR]
@@ -32,13 +36,25 @@ or the Git credential helper.
 .PP
 Run
 .B bliggity
-inside any Git working tree.
+inside any Git working tree, or pass a repository path with
+.I PATH
+or
+.BR \-C\  \fIPATH\fR .
 Press
 .B ?
-inside the app to open the searchable keybindings overlay, or
+inside the app to open the searchable keybindings overlay (reflecting configured
+.I key.<action>
+and
+.I command.<key>
+bindings), or
 .B @
-to inspect the command log.
+to inspect the command log and view captured output.
 .SH OPTIONS
+.TP
+.IR PATH ", " \fB\-C\fR\  \fIPATH\fR
+Open the Git repository at
+.I PATH
+instead of the current working directory.
 .TP
 .BR \-h ", " \-\-help
 Show usage information and exit with status 0.
@@ -94,7 +110,9 @@ and
 .IR <git_dir>/{ziggity,bliggity}.ini .
 Working\-tree
 .I .ziggity.ini
-files are never loaded automatically.
+and
+.I .bliggity.ini
+files are never loaded automatically and trigger a startup warning if present.
 .SH PLATFORMS
 Linux x86_64 is the tested platform. macOS arm64 builds are supported in theory
 from source via \fIbuild.sh\fR, but are untested because the maintainer does not

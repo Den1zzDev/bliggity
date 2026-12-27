@@ -96,7 +96,8 @@ pub fn parse_when(typed: str, now: u64, utc: bool) -> u64 fails { Pass } {
     if typed.eq("now") { return now }
     if d.len >= 10 && d[4] == '-' && d[7] == '-' { return calendar(typed, now, utc)? }
     if typed.eq("yesterday") && utc { return now - 86400 }
-    let parts: Vec<str> = typed.replace(".", " ").split(" ")
+    let dotted: str = std.text.join(typed.split("."), " ")
+    let parts: Vec<str> = dotted.split(" ")
     if parts.len() < 2 || parts.len() > 3 || (parts.len() == 3 && !parts[2].eq("ago")) { fail Pass {} }
     let n: u64 = whole(parts[0])?
     let name: str = if parts[1].ends_with("s") { parts[1][0..parts[1].len() - 1].clone() } else { parts[1].clone() }
@@ -159,7 +160,7 @@ priv fn calendar(s: str, now: u64, utc: bool) -> u64 fails { Pass } {
     if zone.len() == 0 {
         if !utc || k != d.len || d[d.len - 1] == ' ' { fail Pass {} }
     } else if !zone.eq("Z") || k != 19 {
-        let z: str = zone.replace(":", "")
+        let z: str = std.text.join(zone.split(":"), "")
         if z.len() != 5 || (z.byte(0) != '+' && z.byte(0) != '-') || k < 19 { fail Pass {} }
         let hours: u64 = whole(z[1..3].clone())?
         let minutes: u64 = whole(z[3..5].clone())?

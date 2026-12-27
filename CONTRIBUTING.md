@@ -1,6 +1,6 @@
 # Contributing to bliggity
 
-You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform testing (especially macOS, which the maintainer cannot test), or documentation. Both Blood `0.0.22` and `bliggity 0.2.0` are pre-1.0 software, so expect breaking changes.
+You can contribute in-process `maria-rcks/bit` coverage, TUI work, missing `ziggity` parity items, platform testing (especially macOS, which the maintainer cannot test), or documentation. Both Blood `0.0.22` and `bliggity 0.3.0` are pre-1.0 software, so expect breaking changes.
 
 Participation falls under the [Code of Conduct](CODE_OF_CONDUCT.md). Report security bugs privately using [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
@@ -35,7 +35,7 @@ Run `./scripts/verify.sh` before submitting changes. It runs 7 steps:
 1. Checks required project files and vendored license and notice files.
 2. Runs `blood check`.
 3. Runs `blood lint src/`.
-4. Runs `blood test` (25 tests).
+4. Runs `blood test` (26 tests).
 5. Runs `./build.sh` to build `dist/bliggity` (static musl on Linux; dynamic `blood build` on macOS).
 6. Checks binary linkage (`ldd dist/bliggity` expects no dynamic libraries on Linux; `otool -L dist/bliggity` prints linkage on macOS).
 7. Runs CLI smoke checks (`--version`, `--help`, unknown option exit `2`, non-repository exit `1`, and hidden `--sequence-editor` / `--rebase-editor` helper validation).

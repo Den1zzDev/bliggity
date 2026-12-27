@@ -2,15 +2,67 @@
 
 All notable changes to `bliggity` are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and `bliggity` aims to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-27
 
-### Changed
+A major correctness, security, responsiveness, UX, and binary-size release on Blood `0.0.22`. Static binary size dropped **`-402,328 B` (`-16.5%`)** versus `0.2.0` (`2,039,680 B` / `1.95 MiB` vs `2,442,008 B` / `2.33 MiB`, and **`-424,680 B` / `-17.2%` smaller than `ziggity 0.77.0-dev`**), median per-run peak RSS dropped **`-1.34 MiB` (`-18.1%`, `7.39 -> 6.05 MiB`)**, settled RSS dropped **`-0.15 MiB` (`3.86 -> 3.71 MiB`)**, `--version` startup improved to **`0.098 ms`** median, and PTY first-frame load latency improved from `3.93 ms` to **`2.58 ms`** (`-34.4%`).
 
-- Upgraded Blood toolchain and locked dependencies from `0.0.20` to `0.0.22` (`2,442,008 B` static musl binary, `+50,984 B` vs `0.0.20`, still `22,352 B` under `ziggity 0.77.0-dev`).
+### Performance & Binary Size
+
+- Rebuilt `build.sh` around direct `ld.lld` full-LTO linking (system musl or Zig's cached musl CRT/`libc.a`) with `--lto-O2 -O2 --build-id=none --gc-sections --icf=all -s -z now -z norelro -z noseparate-code -z noexecstack -mllvm -enable-machine-outliner=always -mllvm -enable-merge-functions`, dropping `@llvm.global_ctors`, blanking `.blood_blame` diagnostic string payloads, folding `@__blood_blame` to `ret void` (preserving all runtime traps/aborts), and removing `.eh_frame`/`.eh_frame_hdr`/`.comment` via `objcopy`. Emits a clear stderr warning if falling back to `clang -r + zig cc`.
+- Removed unused `git`, `regex`, `diff`, and `walk` dependencies from `package.blood` and `package.lock` (`10 -> 6` locked packages).
+- Removed double `RepoSnapshot` loading in `App.open()` and `RecentRepos` switching (uses `lib.open_repo()` for `Config.load`).
+- Hoisted `lib.open_history(repo)` once outside the local branch loop in `src/git_engine.blood`.
+- Added `lib.read_blob_capped` in `vendor/bit/lib/objects.blood` (checks loose headers via prefix inflate and non-delta pack entry sizes before full decompression) and checked `looks_binary_path` before reading tracked, staged, and commit blobs.
+- Moved `prepare-commit-msg`, `git add -A`, checkout, branch create/delete, remote/tag mutations, stash ops, `W` branch diffs, and `ctrl+l` (`git log --graph`) onto the background worker thread.
+- Shared one combined staged diff snapshot across `ai.commit.auto_title` and `ai.commit.auto_description` drafts.
+- Drained `pending_jobs` with `std.mem.replace` (no `remove(0)`), marked `dirty = true` on dispatch, preserved specific `busy_label` strings, kept the Status donut animating during background jobs, and capped `conflict_undo` at 8 entries / `8 MiB`.
+- Removed dead code (`load_pr_statuses`/`BLIGGITY_BH`, `run_ai_command`, `slice_columns`, `LogOrder.flag`, `App.range_anchor`, `pop_char`, `char_str`, unreachable `.Status 'R'` arm, and unused `ai_pr_instructions`).
+
+### Added
+
+- CLI path support: `bliggity [PATH]` and `bliggity -C PATH` (including `-C <dir> --version`, `-C <dir> --help`, and `-C <dir> -<bad>`).
+- Push no-upstream handling (`BG_PUSH_SET_UPSTREAM` and `.ConfirmSetUpstream` modal offering `-u`) and tighter `--force-with-lease` rejection matching.
+- Dynamic Help overlay (`?`) built from active `key.<action>` remaps and `command.<key>` bindings (including `ctrl+g`, `W`, `o`/`G`, `[`/`]`, `` ` ``, and `\`).
+- `CommandLogEntry.output` preview and `enter` output viewer inside the command log (`@`).
+- Per-lane DAG glyph colors in Commits, `PrState`-colored PR badges, responsive `fit_modal_size` overlays, `window_start` scrolling for `RecentRepos` (items 13–20 now visible), and `untracked_truncated` (`+`) indicator.
+- Nested `.gitignore`, `.git/info/exclude`, `core.excludesFile`, `!negation`, `\#`/`\!` escapes, and `**` glob matching in `scan_untracked`.
+- Atomic XDG recent repository storage under `$XDG_STATE_HOME/bliggity/recent` (falling back to `~/.bliggity_recent`).
+- OSC 52 size cap (`MAX_OSC52_BYTES = 74_994`) and `$TMUX`/`$STY` passthrough wrapping.
+- Key spec support for `backtab`, `insert`, `f1`–`f12`, and uppercase `Y`/`N` in confirm modals.
+- Reusable `.github/actions/setup-blood` CI action with Blood `0.0.22` SHA-256 verification and caching, pinned `ubuntu-24.04` runners, and an `aarch64-apple-darwin` LLVM IR smoke check in `.github/workflows/ci.yml`.
+- Expanded `src/bliggity_tests.blood` to 26 tests with a 17-part regression suite verified by 5 disposable-copy mutation probes (all 5 killed).
 
 ### Fixed
 
-- Fixed Arch packaging job in `.github/workflows/release.yml` where `su -s /bin/bash builder -c '...' -- "$PWD" "${PKG_VERSION}"` swallowed `--` and passed `0.2.0` as `$1` (`cd: 0.2.0: No such file or directory`).
+- Fixed `collect_unpushed` walking past merge bases on diverged branches by stopping at a bounded upstream-reachable set.
+- Enforced `shift+`/`s-` against `MOD_SHIFT` and made `ctrl+`/`alt+` letter matching case-insensitive in `src/keymap.blood`.
+- Fixed staging-mode drag-to-copy (including split panes), wide-glyph column slicing (`char_width`), and `soft_wrap` drag-copy alignment in `src/mouse.blood`.
+- Fixed `command_exists` accepting broken symlinks and non-executable files (now uses `stat` and checks regular file + `0o111` execute bits).
+- Fixed Help filter closing on `q`/`?` while typing a query, and bounded modal/graph keyboard scrolling.
+- Fixed `ctrl+r` repository switching leaking `command_log`, `toast`, `diff_scroll`, `staging_cursor`, `busy_label`, `staging_split_override`, and stale in-flight `BgResult`s (`repo_gen` guard).
+- Preserved CRLF and mixed EOL endings in `resolve_conflict_text` (switched from `.lines()` to `.split("\n")`) and reported clear errors for non-UTF-8 conflicted files.
+- Fixed `build_line_patch_bytes` emitting `@@ -0,N` on single-line reverse patches of staged new files, and added quoted-path handling in `extract_new_file_path`.
+- Honored `config.log_order` (`.Date`, `.AuthorDate`, and Kahn `.Topo`) in-process in `walk_commits`.
+- Fixed `interactive rebase` assuming linear history (now verifies first-parent linearity and refuses merge commits).
+- Prevented `BG_AI` and `BG_PREPARE_COMMIT_MSG` from overwriting user edits in the commit dialog via per-field `expected_gen`.
+- Preserved both stdout and stderr via `combine_output` on failures, and capped `app.command_log` at 200 entries on the background path.
+- Fixed UTF-8 column/character counts in commit and token modals (`display_width`/`scalar_len`), full-path/flag editor detection in `match_env_editor`, recent commit subjects + `[diff truncated]` markers in AI prompts, `/tree/<branch>` git.cafe compare fallback, nested subgroup validation for `git.cafe` only, and raised PR query limit from `50` to `100` (`--state open` for `gh`).
+- Fixed Arch packaging job in `.github/workflows/release.yml` (`su -w PKG_VERSION`) so `.pkg.tar.zst` builds cleanly without swallowing `--`, and updated `publish-release` to extract release notes from `CHANGELOG.md`.
+- Tightened `scripts/verify.sh` lint error matching (`: error(\[|:)`) and added `-C` and positional path CLI smoke checks.
+
+### Security
+
+- Routed untracked raw-path deletion through `unlink_repo_file_nofollow` (`DirFd.open_dir_at_nofollow_bytes`, `open_at_bytes`, `unlink_at_bytes`) instead of direct `unlink_bytes`.
+- Removed `sh -c` from GitHub token login in `auth_login_job`: now runs `gh auth login --with-token` and `gh auth setup-git` as two explicit argv commands.
+- Added 8-attempt `EEXIST` retry loop in `write_private_temp` (`O_CREAT | O_EXCL | O_CLOEXEC`, `0600`).
+- Switched `load_reflog`, `load_stashes_in_process`, `read_config_text`, `load_ai_instructions`, and `--rebase-editor` `done` reads to bounded `read_regular_file_nofollow` with `from_utf8_lossy` where appropriate; validated relative `ai.commit.instructions` paths with `is_safe_repo_rel_path`.
+- Keyed conflict detection and `file_map` on raw `Vec<u8>` paths to prevent lossy UTF-8 collisions.
+- Added startup warnings for unknown config keys, invalid color indices, and working-tree `.bliggity.ini` files; deduplicated/overrode `command.<key>` across layers.
+
+### Changed
+
+- `package.blood` now declares only `tui` (6 locked packages); `src/main.blood` accepts `[PATH]` and `-C PATH`.
+- Blood `0.0.22` (upgraded post-tag during `0.2.0`) is now part of the `v0.3.0` tag from the start.
 
 ## [0.2.0] - 2026-12-25
 

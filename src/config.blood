@@ -1,8 +1,9 @@
 /// Configuration, theme palette (256-color indices), custom commands, and INI loader.
 /// Loads defaults, then `BLIGGITY_CONFIG` (or `ZIGGITY_CONFIG`), then `<git_dir>/bliggity.ini`
-/// (or `<git_dir>/ziggity.ini`). Never auto-reads a `.ziggity.ini` from the working tree.
+/// (or `<git_dir>/ziggity.ini`). Never auto-reads `.ziggity.ini` or `.bliggity.ini` from the working tree.
 namespace bliggity
 
+@derive(Copy)
 pub struct Palette {
     pub selected_bg: u8 = 24
     pub inactive_selected_bg: u8 = 8
@@ -57,7 +58,6 @@ pub struct Config {
     pub ai_commit_auto_description: bool = false
     pub ai_commit_style_defaults: bool = true
     pub ai_commit_instructions: str = ""
-    pub ai_pr_instructions: str = ""
     pub custom_commands: Vec<CustomCommand> = []
     pub keybindings: Map<str, str> = Map.new()
     pub legacy_config_warning: bool = false
@@ -67,7 +67,7 @@ pub struct Config {
 pub fn Config.default() -> Config { Config {} }
 
 /// Loads configuration for a repository using env + `<git_dir>/ziggity.ini` / `bliggity.ini`.
-pub fn Config.load(git_dir: str, repo_root: str) -> Config needs { std.sys.Env, std.sys.Fs } {
+pub fn Config.load(git_dir: str, repo_root: str) -> Config needs { std.os.Libc, std.sys.Env, std.sys.Fs } {
     let cfg = Config.default()
     let env_path = std.sys.Env.var("BLIGGITY_CONFIG") ?? std.sys.Env.var("ZIGGITY_CONFIG") ?? ""
     if !env_path.is_empty() {
@@ -83,21 +83,23 @@ pub fn Config.load(git_dir: str, repo_root: str) -> Config needs { std.sys.Env, 
             if !txt.is_empty() { cfg.apply_ini(txt) }
         }
     }
-    if (try { std.sys.Fs.exists("$repo_root/.ziggity.ini")? } catch { std.sys.IoError { .. } => false }) {
-        cfg.legacy_config_warning = true
-        cfg.warnings.push("Ignoring .ziggity.ini in working tree; move to .git/ziggity.ini")
+    for legacy in [".ziggity.ini", ".bliggity.ini"] {
+        if (try { std.sys.Fs.exists("$repo_root/$legacy")? } catch { std.sys.IoError { .. } => false }) {
+            cfg.legacy_config_warning = true
+            cfg.warnings.push("Ignoring $legacy in working tree; move to .git/${legacy[1..legacy.len()]}")
+        }
     }
     cfg
 }
 
-priv fn read_config_text(path: str, mut cfg: Config) -> str needs { std.sys.Fs } {
+priv fn read_config_text(path: str, mut cfg: Config) -> str needs { std.os.Libc } {
+    let .Some(raw) = read_regular_file_nofollow(path, 262_144) else {
+        cfg.warnings.push("Could not read config file safely: $path")
+        return ""
+    }
     try {
-        std.sys.Fs.read_text(path)?
+        std.text.from_utf8_slice(raw.view_of())?
     } catch {
-        std.sys.IoError { .. } => {
-            cfg.warnings.push("Could not read config file: $path")
-            ""
-        }
         std.Malformed { .. } => {
             cfg.warnings.push("Config file is not valid UTF-8: $path")
             ""
@@ -119,13 +121,29 @@ pub fn Config.apply_ini(mut cfg: Config, text: str) {
         if key.is_empty() { continue }
         if key.starts_with("color.") {
             let cname = key[6..key.len()]
-            if parse_u8(val) is .Some(idx) { cfg.set_color(cname, idx) }
+            if parse_u8(val) is .Some(idx) {
+                if !cfg.set_color(cname, idx) {
+                    cfg.warnings.push("Unknown color key: $key")
+                }
+            } else {
+                cfg.warnings.push("Invalid color index for $key: $val")
+            }
             continue
         }
         if key.starts_with("command.") {
             let k = key[8..key.len()]
             if !k.is_empty() && !val.is_empty() {
-                cfg.custom_commands.push(CustomCommand { key: k.clone(), command: val.clone() })
+                let replaced = false
+                for ci in 0..cfg.custom_commands.len() {
+                    if cfg.custom_commands[ci].key.eq(k) {
+                        cfg.custom_commands[ci].command = val.clone()
+                        replaced = true
+                        break
+                    }
+                }
+                if !replaced {
+                    cfg.custom_commands.push(CustomCommand { key: k.clone(), command: val.clone() })
+                }
             }
             continue
         }
@@ -189,13 +207,12 @@ pub fn Config.apply_ini(mut cfg: Config, text: str) {
             "ai.commit.auto_description" | "auto_generate_commit_description" => cfg.ai_commit_auto_description = parse_bool(val),
             "ai.commit.style_defaults" | "ai_commit_style_defaults" => cfg.ai_commit_style_defaults = parse_bool(val),
             "ai.commit.instructions" => cfg.ai_commit_instructions = val.clone(),
-            "ai.pr.instructions" => cfg.ai_pr_instructions = val.clone(),
-            _ => (),
+            _ => cfg.warnings.push("Unknown config key: $key"),
         }
     }
 }
 
-priv fn Config.set_color(mut cfg: Config, name: str, idx: u8) {
+priv fn Config.set_color(mut cfg: Config, name: str, idx: u8) -> bool {
     match name {
         "selected_bg" => cfg.palette.selected_bg = idx,
         "inactive_selected_bg" => cfg.palette.inactive_selected_bg = idx,
@@ -218,8 +235,9 @@ priv fn Config.set_color(mut cfg: Config, name: str, idx: u8) {
         "tag" => cfg.palette.tag = idx,
         "footer" => cfg.palette.footer = idx,
         "footer_key" => cfg.palette.footer_key = idx,
-        _ => (),
+        _ => return false,
     }
+    true
 }
 
 priv fn strip_inline_comment(s: str) -> str {

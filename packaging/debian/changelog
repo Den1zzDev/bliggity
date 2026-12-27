@@ -1,3 +1,18 @@
+bliggity (0.3.0-1) unstable; urgency=medium
+
+  * 0.3.0: direct ld.lld full-LTO build pipeline (~16.5% smaller static
+    binary, faster first-frame load and lower RSS), unused dependency removal,
+    in-process log_order and upstream-reachable unpushed detection,
+    read_blob_capped pre-decompression caps, raw-byte O_NOFOLLOW unlink,
+    shell-free gh token login, non-blocking git mutations and hooks,
+    responsive modals, dynamic Help overlay, CommandLog output viewer,
+    per-lane DAG colors, PrState-colored badges, CLI -C/PATH support,
+    nested .gitignore and exclude support, XDG atomic recent repos,
+    OSC 52 size cap and tmux/screen passthrough, CRLF conflict preservation,
+    shift+ keybinding enforcement, staging drag-to-copy fixes, and 26 tests.
+
+ -- Den1zz <deniz@den1zz.dev>  Sun, 27 Dec 2026 19:33:53 +0300
+
 bliggity (0.2.0-1) unstable; urgency=medium
 
   * 0.2.0: interactive rebase execution, per-block conflict resolver and

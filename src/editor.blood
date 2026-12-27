@@ -24,6 +24,35 @@ priv fn preset_spec(name: str) -> Option<EditorSpec> {
     .None
 }
 
+/// Extracts the command basename from values like `/usr/bin/nvim -u NONE` -> `nvim`.
+priv fn command_basename_and_args(cmd_str: str) -> (str, str, str) {
+    let s = cmd_str.trim()
+    let sp = s.find(" ") catch { std.NotFound { .. } => {
+        let base = path_leaf(s)
+        return (s.clone(), base, "")
+    } }
+    let prog = s[0..sp].trim().clone()
+    let extra = s[sp + 1..s.len()].trim().clone()
+    (prog.clone(), path_leaf(prog), extra)
+}
+
+priv fn path_leaf(p: str) -> str {
+    let slash = p.rfind("/") catch { std.NotFound { .. } => return p.clone() }
+    if slash + 1 >= p.len() { p.clone() } else { p[slash + 1..p.len()].clone() }
+}
+
+priv fn match_env_editor(val: str) -> Option<EditorSpec> {
+    if preset_spec(val) is .Some(spec) { return .Some(spec) }
+    let (prog, base, extra) = command_basename_and_args(val)
+    let .Some(spec) = preset_spec(base) else { return .None }
+    let tpl = spec.template.clone()
+    let lead = if extra.is_empty() { prog.clone() } else { "$prog $extra" }
+    // Preserve full path and extra flags while keeping the preset's line-number syntax.
+    let first_sp = tpl.find(" ") catch { std.NotFound { .. } => return .Some(EditorSpec { template: "$lead {{filename}}", terminal: spec.terminal }) }
+    let tail = tpl[first_sp + 1..tpl.len()].clone()
+    .Some(EditorSpec { template: "$lead $tail", terminal: spec.terminal })
+}
+
 /// Resolves the editor command template and whether it needs the TUI suspended.
 pub fn resolve_editor(cfg: Config) -> EditorSpec needs { std.sys.Env } {
     if !cfg.editor_command.trim().is_empty() {
@@ -44,7 +73,7 @@ pub fn resolve_editor(cfg: Config) -> EditorSpec needs { std.sys.Env } {
     for key in candidates {
         if std.sys.Env.var(key) is .Some(v) && !v.trim().is_empty() {
             let val = v.trim().clone()
-            if preset_spec(val) is .Some(spec) {
+            if match_env_editor(val) is .Some(spec) {
                 let term = match cfg.editor_in_terminal {
                     .Some(x) => x,
                     .None => spec.terminal,
@@ -65,11 +94,29 @@ pub fn resolve_editor(cfg: Config) -> EditorSpec needs { std.sys.Env } {
     EditorSpec { template: "vim +{{line}} {{filename}}", terminal: term }
 }
 
+priv fn replace_literal(s: str, needle: str, with: str) -> str {
+    if needle.is_empty() || !s.contains(needle) { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let at: u64 = 0
+    while at < s.len() {
+        let found = s.find_from(needle, at) catch {
+            std.NotFound { .. } => {
+                out.push_str(s[at..s.len()])
+                break
+            }
+        }
+        out.push_str(s[at..found])
+        out.push_str(with)
+        at = found + needle.len()
+    }
+    out.to_str() ?? s.clone()
+}
+
 /// Fills `{{filename}}` / `{{line}}` in an editor template. Appends the filename when absent.
 pub fn fill_editor_template(template: str, filename: str, line: u64) -> str {
     let q = shell_quote(filename)
-    let line_s = std.text.show(line)
-    let out = template.replace("{{filename}}", q.clone()).replace("{{line}}", line_s)
+    let line_s = std.text.show(if line == 0 { 1u64 } else { line })
+    let out = replace_literal(replace_literal(template, "{{filename}}", q), "{{line}}", line_s)
     if template.contains("{{filename}}") { return out }
     out.push(" ")
     out.push(q)

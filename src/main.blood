@@ -1,13 +1,14 @@
 /// bliggity, a terminal UI for Git written in Blood using maria-rcks/bit and maria-rcks/bh.
 namespace bliggity
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 const HELP_TEXT: str = """
 bliggity, a terminal UI for Git in Blood
 
 Usage:
-  bliggity              Launch the TUI in the current git repository
+  bliggity [PATH]       Launch the TUI in PATH (or the current git repository)
+  bliggity -C PATH      Launch the TUI in PATH
   bliggity --help       Show this help and exit
   bliggity --version    Show the version and exit
 
@@ -19,6 +20,7 @@ Press ? inside the app for keybindings.
 pub fn main() -> u8 {
     // Fast path for --help / --version before initializing any repo or TUI resources.
     let argv: Vec<str> = provide { std.sys.SystemEnv } { std.os.args() }
+    let start_dir = ""
     if argv.len() > 0 {
         let a = argv[0]
         if a == "--sequence-editor" && argv.len() >= 3 {
@@ -35,7 +37,8 @@ pub fn main() -> u8 {
                 let msg_file = argv[3]
                 if !is_digits_only(nonce) { return 0 }
                 let done_path = "$git_dir/rebase-merge/done"
-                let txt = try { std.sys.Fs.read_text(done_path)? } catch { std.sys.IoError { .. } => return 0, std.Malformed { .. } => return 0 }
+                let .Some(done_raw) = read_regular_file_nofollow(done_path, 4_194_304) else { return 0 }
+                let txt = std.text.from_utf8_lossy(done_raw.view_of())
                 let lines = txt.lines()
                 if lines.len() == 0 { return 0 }
                 let last = lines[lines.len() - 1].trim()
@@ -70,11 +73,55 @@ pub fn main() -> u8 {
                 try { std.sys.Stdio.write_out("bliggity $VERSION\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
             }
         }
-        if a.starts_with("-") {
+        if a == "-C" {
+            if argv.len() < 2 || argv[1].is_empty() {
+                return provide { std.sys.SystemStdio } {
+                    std.sys.Stdio.eprintln("bliggity: -C requires a path argument\nTry 'bliggity --help'.")
+                    2
+                }
+            }
+            start_dir = argv[1].clone()
+            if argv.len() >= 3 {
+                let next = argv[2]
+                if next == "-h" || next == "--help" {
+                    return provide { std.sys.SystemStdio } {
+                        try { std.sys.Stdio.write_out(HELP_TEXT)?; 0 } catch { std.sys.IoError { .. } => 1 }
+                    }
+                }
+                if next == "-v" || next == "-V" || next == "--version" {
+                    return provide { std.sys.SystemStdio } {
+                        try { std.sys.Stdio.write_out("bliggity $VERSION\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+                    }
+                }
+                if next.starts_with("-") {
+                    return provide { std.sys.SystemStdio } {
+                        std.sys.Stdio.eprintln("bliggity: unknown option '$next'\nTry 'bliggity --help'.")
+                        2
+                    }
+                }
+            }
+        } else if a.starts_with("-C") && a.len() > 2 {
+            start_dir = a[2..a.len()].clone()
+            if argv.len() >= 2 {
+                let next = argv[1]
+                if next == "-h" || next == "--help" {
+                    return provide { std.sys.SystemStdio } {
+                        try { std.sys.Stdio.write_out(HELP_TEXT)?; 0 } catch { std.sys.IoError { .. } => 1 }
+                    }
+                }
+                if next == "-v" || next == "-V" || next == "--version" {
+                    return provide { std.sys.SystemStdio } {
+                        try { std.sys.Stdio.write_out("bliggity $VERSION\n")?; 0 } catch { std.sys.IoError { .. } => 1 }
+                    }
+                }
+            }
+        } else if a.starts_with("-") {
             return provide { std.sys.SystemStdio } {
                 std.sys.Stdio.eprintln("bliggity: unknown option '$a'\nTry 'bliggity --help'.")
                 2
             }
+        } else {
+            start_dir = a.clone()
         }
     }
 
@@ -94,6 +141,12 @@ pub fn main() -> u8 {
         terminal.TermWakeSys,
         std.os.ExitCleanup,
     } {
+        if !start_dir.is_empty() {
+            if !change_dir(start_dir) {
+                std.sys.Stdio.eprintln("bliggity: cannot access directory '$start_dir'")
+                return 1
+            }
+        }
         let app = App.open() catch {
             lib.Pass {} => {
                 std.sys.Stdio.eprintln("bliggity: not inside a git repository")

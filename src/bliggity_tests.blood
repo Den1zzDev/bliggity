@@ -266,7 +266,7 @@ test "headless tui renders all panels and modals" {
 
     // Help overlay scrolls to bottom bindings
     app.modal = .Help
-    app.modal_scroll = 25
+    app.modal_scroll = app.help_entry_count()
     let _ = ta.draw { v => draw_app(app, mut v) }
     assert ta.contains("? / q")
 
@@ -428,9 +428,12 @@ auto_fetch_ms = 2500
 pr_status = false
 prepare_commit_msg_hook = false
 editor_command = "code --wait {{filename}}"
-ai.pr.instructions = ./pr.md
+ai.commit.instructions = ./commit.md
+color.bogus = 12
+unknown_key = 1
 key.quit = Q
 key.push = ctrl+p
+command.ctrl+t = echo first
 command.ctrl+t = git status --short
 """)
     assert cfg.staging_split is .On
@@ -438,7 +441,9 @@ command.ctrl+t = git status --short
     assert !cfg.pr_status
     assert !cfg.prepare_commit_msg_hook
     assert cfg.editor_command.contains("{{filename}}")
-    assert cfg.ai_pr_instructions == "./pr.md"
+    assert cfg.ai_commit_instructions == "./commit.md"
+    assert cfg.warnings.len() == 2
+    assert cfg.custom_commands.len() == 1
     assert action_matches(cfg, "quit", "q", 'Q', 0)
     assert !action_matches(cfg, "quit", "q", 'q', 0)
     assert action_matches(cfg, "push", "P", 'p', terminal.MOD_CTRL)
@@ -999,4 +1004,217 @@ test "security guards block unsafe hosts, tokens, refs, controls, and symlinks" 
         assert read_repo_file_nofollow(repo_dir, "../secret.txt", 1024) is .None
         assert !write_repo_file_nofollow(repo_dir, "../secret.txt", "OVERWRITTEN")
     }
+}
+
+test "regressions: keymap shift, CRLF conflicts, help filter, push heuristics, staging copy, unpushed, new-file patch" {
+    // 1. shift+ and case-insensitive ctrl+ matching
+    assert event_matches_key_spec(terminal.KEY_TAB, terminal.MOD_SHIFT, "shift+tab")
+    assert !event_matches_key_spec(terminal.KEY_TAB, 0, "shift+tab")
+    assert event_matches_key_spec('G', 0, "shift+g")
+    assert event_matches_key_spec('g', terminal.MOD_SHIFT, "shift+g")
+    assert !event_matches_key_spec('g', 0, "shift+g")
+    assert event_matches_key_spec('J', terminal.MOD_CTRL, "ctrl+j")
+    assert event_matches_key_spec('j', terminal.MOD_CTRL, "ctrl+J")
+    assert event_matches_key_spec(terminal.KEY_F1 + 4, 0, "f5")
+
+    // 2. CRLF conflict resolution preserves CRLF, and mixed LF + 1 stray CRLF stays LF
+    let crlf_c = "<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> feat\r\nkeep\r\n"
+    let .Some(res_crlf) = resolve_conflict_text(crlf_c, 0, .Ours) else { fail std.NotFound {} }
+    assert res_crlf == "ours\r\nkeep\r\n"
+    let mixed_c = "line1\nline2\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feat\nstray\r\n"
+    let .Some(res_mixed) = resolve_conflict_text(mixed_c, 0, .Ours) else { fail std.NotFound {} }
+    assert res_mixed == "line1\nline2\nours\nstray\r\n"
+
+    // 3. Push heuristics reject hook errors and detect missing upstream
+    assert push_rejected_message("! [rejected] main -> main (non-fast-forward)")
+    assert push_rejected_message("! [rejected] main -> main (fetch first)")
+    assert !push_rejected_message("! [rejected] main -> main (pre-receive hook declined)")
+    assert push_no_upstream_message("fatal: The current branch feat has no upstream branch.")
+
+    // 4. Nested forge subgroups allowed on git.cafe only (rejected on github.com)
+    let .Some(sub) = parse_forge_remote("https://git.cafe/org/team/repo.git") else { fail std.NotFound {} }
+    assert sub.owner == "org/team" && sub.repo == "repo"
+    assert parse_forge_remote("https://github.com/org/team/repo.git") is .None
+
+    // 5. Glob matching: * does not cross '/', ** matches across '/'
+    assert !glob_match("a/*/c", "a/b/d/c")
+    assert glob_match("a/*/c", "a/b/c")
+    assert glob_match("a/**/c", "a/b/d/c")
+    assert glob_match("a/**/c", "a/c")
+
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.tasks.PoolTasks, lib.ReadSys, lib.StatSys } {
+        // 6. Help modal lets user type 'q' and '?' while filtering, and closes when empty
+        let app = App.empty_for_test()
+        app.modal = .Help
+        app.handle_key('u', 0)
+        app.handle_key('q', 0)
+        app.handle_key('?', 0)
+        assert app.modal is .Help
+        assert app.help_query == "uq?"
+        app.help_query = ""
+        app.help_cursor = 0
+        app.handle_key('q', 0)
+        assert app.modal is .None
+        app.modal = .Help
+        app.handle_key('?', 0)
+        assert app.modal is .None
+
+        // 7. Staging drag-to-copy arms mouse_capture and writes OSC 52 payload
+        app.modal = .None
+        app.focus = .Files
+        app.staging_mode = true
+        app.view_cols = 100
+        app.view_rows = 32
+        app.current_diff = diff_bytes_in_process("a.txt", b"hello\n", b"world\n", 3)
+        assert app.handle_mouse_action(terminal.MOUSE_PRESS, 0, 36, 4, 0)
+        assert app.mouse_capture
+        assert app.handle_mouse_action(terminal.MOUSE_DRAG, 0, 42, 4, 0)
+        assert app.handle_mouse_action(terminal.MOUSE_RELEASE, 0, 42, 4, 0)
+        assert !app.mouse_capture
+        assert app.pending_osc52.contains("]52;c;")
+
+        // 8. Stale repo_gen BgResult is ignored
+        app.repo_gen = 5
+        app.toast = "fresh"
+        app.finish_bg_job(BgResult { id: 1, kind: BG_OPERATION, exit_code: 0, context: "stale", repo_gen: 4 })
+        assert app.toast == "fresh"
+
+        // 9. BG_AI respects per-field edit generation (clobber-free) and applies when unedited
+        app.modal = .Commit
+        app.commit_summary = "user typed"
+        app.commit_summary_gen = 1
+        app.finish_bg_job(BgResult { id: 2, kind: BG_AI, exit_code: 0, stdout: "ai draft", context: "title", repo_gen: 5, expected_gen: 0 })
+        assert app.commit_summary == "user typed"
+        app.commit_summary = ""
+        app.commit_summary_gen = 2
+        app.finish_bg_job(BgResult { id: 3, kind: BG_AI, exit_code: 0, stdout: "feat: drafted title", context: "title", repo_gen: 5, expected_gen: 2 })
+        assert app.commit_summary == "feat: drafted title"
+
+        // 10. auth:setup-git failure shows friendly title instead of internal prefix
+        app.finish_bg_job(BgResult { id: 4, kind: BG_AUTH_OUTPUT, exit_code: 1, stderr: "bad token", context: "auth:setup-git:github.com", repo_gen: 5 })
+        assert app.modal_title == "GitHub token login (github.com)"
+
+        // 11. command_exists rejects non-executable file and broken symlink, accepts executable
+        let tmp = std.r#test.TempDir.with_prefix("bliggity-cmd-")?
+        defer {
+            let closed = try { std.r#test.TempDir.close(move tmp)?; true } catch { std.sys.IoError { .. } => false }
+            let _ = closed
+        }
+        let bp = tmp.path()
+        std.sys.write_text("$bp/noexec", "#!/bin/sh\n")?
+        std.sys.write_text("$bp/yesexec", "#!/bin/sh\n")?
+        let chmod_cmd = std.sys.Command { program: "chmod", args: ["+x", "$bp/yesexec"], cwd: bp.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000 }
+        let _ = try { std.sys.run_bytes(chmod_cmd, 4096)? } catch { std.sys.IoError { .. } => fail std.NotFound {} }
+        let ln_cmd = std.sys.Command { program: "ln", args: ["-s", "$bp/missing", "$bp/dangling"], cwd: bp.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 5_000_000_000 }
+        let _ = try { std.sys.run_bytes(ln_cmd, 4096)? } catch { std.sys.IoError { .. } => fail std.NotFound {} }
+        let old_path = std.sys.Env.var("PATH") ?? ""
+        let _ = lib.ReadSys.setenv(lib.c_path("PATH"), lib.c_path(bp), 1)
+        let ne_ok = !command_exists("noexec")
+        let dang_ok = !command_exists("dangling")
+        let yes_ok = command_exists("yesexec")
+        let _ = lib.ReadSys.setenv(lib.c_path("PATH"), lib.c_path(old_path), 1)
+        assert ne_ok
+        assert dang_ok
+        assert yes_ok
+
+        // 12. resolve_editor preserves full path and extra flags from $EDITOR
+        let old_ge = std.sys.Env.var("GIT_EDITOR") ?? ""
+        let old_vis = std.sys.Env.var("VISUAL") ?? ""
+        let old_ed = std.sys.Env.var("EDITOR") ?? ""
+        let _ = lib.ReadSys.setenv(lib.c_path("GIT_EDITOR"), lib.c_path(""), 1)
+        let _ = lib.ReadSys.setenv(lib.c_path("VISUAL"), lib.c_path(""), 1)
+        let _ = lib.ReadSys.setenv(lib.c_path("EDITOR"), lib.c_path("/usr/bin/nvim -u NONE"), 1)
+        defer {
+            let _ = lib.ReadSys.setenv(lib.c_path("GIT_EDITOR"), lib.c_path(old_ge), 1)
+            let _ = lib.ReadSys.setenv(lib.c_path("VISUAL"), lib.c_path(old_vis), 1)
+            let _ = lib.ReadSys.setenv(lib.c_path("EDITOR"), lib.c_path(old_ed), 1)
+        }
+        let ed_spec = resolve_editor(Config.default())
+        assert ed_spec.terminal
+        assert ed_spec.template == "/usr/bin/nvim -u NONE +{{line}} {{filename}}"
+        assert fill_editor_template(ed_spec.template, "foo.blood", 0).contains("+1 ")
+
+        // 13. osc52_sequence caps > MAX_OSC52_BYTES and wraps $TMUX
+        let big = Vec.filled<u8>(MAX_OSC52_BYTES + 10, 'a')
+        assert osc52_sequence(std.text.from_utf8_lossy(big.view_of())) is .None
+        let old_tmux = std.sys.Env.var("TMUX") ?? ""
+        let _ = lib.ReadSys.setenv(lib.c_path("TMUX"), lib.c_path("/tmp/tmux-test,1,0"), 1)
+        defer { let _ = lib.ReadSys.setenv(lib.c_path("TMUX"), lib.c_path(old_tmux), 1) }
+        let .Some(tmux_seq) = osc52_sequence("hi") else { fail std.NotFound {} }
+        assert tmux_seq.starts_with("\u{1b}Ptmux;\u{1b}\u{1b}]52;c;")
+
+        // 14. Diverged branch collect_unpushed stops at merge base & excludes upstream tip
+        let repo_dir = "$bp/repo"
+        std.sys.Fs.make_dir_all(repo_dir)?
+        let log: Vec<CommandLogEntry> = []
+        let _ = run_git(repo_dir, ["init", "-b", "main"], mut log)
+        let _ = run_git(repo_dir, ["config", "user.name", "Tester"], mut log)
+        let _ = run_git(repo_dir, ["config", "user.email", "t@example.com"], mut log)
+        std.sys.write_text("$repo_dir/f.txt", "base\n")?
+        let _ = run_git(repo_dir, ["add", "-A"], mut log)
+        let _ = run_git(repo_dir, ["commit", "-m", "base"], mut log)
+        let _ = run_git(repo_dir, ["branch", "up"], mut log)
+        std.sys.write_text("$repo_dir/u.txt", "upstream\n")?
+        let _ = run_git(repo_dir, ["add", "-A"], mut log)
+        let _ = run_git(repo_dir, ["commit", "-m", "up1"], mut log)
+        let _ = run_git(repo_dir, ["update-ref", "refs/heads/up", "HEAD"], mut log)
+        let _ = run_git(repo_dir, ["reset", "--hard", "HEAD~1"], mut log)
+        std.sys.write_text("$repo_dir/l.txt", "local\n")?
+        let _ = run_git(repo_dir, ["add", "-A"], mut log)
+        let _ = run_git(repo_dir, ["commit", "-m", "local1"], mut log)
+        let (_, base_hex, _) = run_git(repo_dir, ["rev-parse", "HEAD~1"], mut log)
+        let (_, head_hex, _) = run_git(repo_dir, ["rev-parse", "HEAD"], mut log)
+        let (_, up_hex, _) = run_git(repo_dir, ["rev-parse", "up"], mut log)
+
+        // 15. Reverse single-line patch on staged new file applies cleanly via real git apply
+        std.sys.write_text("$repo_dir/new.txt", "a\nb\nc\n")?
+        let _ = run_git(repo_dir, ["add", "new.txt"], mut log)
+        let nf = diff_bytes_with_mode("new.txt", [], b"a\nb\nc\n", 3, true, false)
+        let .Some(patch_b) = build_line_patch_bytes(nf, 6, true) else { fail std.NotFound {} }
+        let (applied_ok, _) = apply_patch_bytes(repo_dir, "$repo_dir/.git", patch_b.view_of(), true, true, mut log)
+        assert applied_ok
+
+        // 16. unlink_repo_file_nofollow handles non-UTF-8 untracked filenames and refuses '..'
+        let raw_bad: Vec<u8> = ['b', 'a', 'd', 0xffu8, 'n', 'a', 'm', 'e']
+        let full_bad = std.bytes.Bytes.with_capacity(repo_dir.len() + 1 + raw_bad.len())
+        full_bad.push_str(repo_dir)
+        full_bad.push_byte('/')
+        full_bad.push_bytes(raw_bad.view_of())
+        let bad_fd = std.os.open_bytes(full_bad.view_of(), std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 384)?
+        std.os.close_quiet(move bad_fd)
+        assert !unlink_repo_file_nofollow(repo_dir, b"../escape")
+        assert unlink_repo_file_nofollow(repo_dir, raw_bad.view_of())
+        assert !unlink_repo_file_nofollow(repo_dir, raw_bad.view_of())
+
+        // 17. scan_untracked exact limit with an extra ignored file does NOT falsely truncate
+        let un_dir = "$bp/un_exact"
+        std.sys.Fs.make_dir_all(un_dir)?
+        std.sys.write_text("$un_dir/a.txt", "1")?
+        std.sys.write_text("$un_dir/b.txt", "2")?
+        std.sys.write_text("$un_dir/ignored.log", "3")?
+        let rules: Vec<IgnoreRule> = [IgnoreRule { pattern: "*.log" }]
+        let found_un: Vec<str> = []
+        let trunc_un = false
+        scan_untracked(un_dir, "", Set.new(), rules.view_of(), mut found_un, 2, mut trunc_un)
+        assert found_un.len() == 2
+        assert !trunc_un
+
+        let prev = lib.cwd() catch { lib.Pass {} => "" }
+        assert change_dir(repo_dir)
+        defer { if !prev.is_empty() { let _ = change_dir(prev) } }
+        let repo = lib.open_repo() catch { lib.Pass {} => fail std.NotFound {} }
+        let store = lib.open_store(repo.common) catch { lib.Pass {} => fail std.NotFound {} }
+        defer lib.close_store(move store)
+        let .Some(h_oid) = lib.Oid.from_hex(head_hex.trim()) else { fail std.NotFound {} }
+        let .Some(u_oid) = lib.Oid.from_hex(up_hex.trim()) else { fail std.NotFound {} }
+        let .Some(b_oid) = lib.Oid.from_hex(base_hex.trim()) else { fail std.NotFound {} }
+        let unp: Set<lib.Oid> = Set.new()
+        collect_unpushed(mut store, h_oid, u_oid, mut unp, 100)
+        assert unp.contains(h_oid)
+        assert !unp.contains(u_oid)
+        assert !unp.contains(b_oid)
+    }
+
+    assert display_width("a\u{1F600}b") == 4
+    assert scalar_len("héllo") == 5
 }

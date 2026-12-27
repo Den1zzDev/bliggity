@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to create or update (for example v0.2.0)"
+        description: "Release tag to create or update (for example v0.3.0)"
         required: false
         type: string
 
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build-binary:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -51,22 +51,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld musl-tools git python3 curl
-      - name: Install pinned Blood 0.0.22 (SHA-256 verified)
-        run: |
-          set -euo pipefail
-          ver=0.0.22
-          archive="blood-${ver}-linux-x86_64.tar.gz"
-          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
-          tmp=$(mktemp -d)
-          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
-          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
-          (cd "${tmp}" && awk -v f="${archive}" '$2 == f { print; found=1 } END { exit !found }' SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
-          mkdir -p "$HOME/.local/blood"
-          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
-          rm -rf "${tmp}"
-          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
-      - name: Fetch Blood dependencies
-        run: blood pkg fetch
+      - name: Setup Blood 0.0.22
+        uses: ./.github/actions/setup-blood
       - name: Verify and build static binary
         run: ./scripts/verify.sh
       - name: Upload static binary artifact
@@ -78,7 +64,7 @@ jobs:
 
   package-deb-tar:
     needs: build-binary
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -108,7 +94,7 @@ jobs:
 
   package-rpm:
     needs: build-binary
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: fedora:latest
     steps:
       - name: Install rpmbuild and python3
@@ -141,7 +127,7 @@ jobs:
 
   package-arch:
     needs: build-binary
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: archlinux:latest
     steps:
       - name: Install packaging dependencies
@@ -173,10 +159,11 @@ jobs:
 
   publish-release:
     needs: [build-binary, package-deb-tar, package-rpm, package-arch]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: pkg-*
@@ -189,6 +176,24 @@ jobs:
           rm -f SHA256SUMS.txt
           sha256sum bliggity-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        env:
+          RELEASE_VERSION: ${{ needs.build-binary.outputs.version }}
+          RELEASE_TAG: ${{ needs.build-binary.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["RELEASE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if m and m.group(1).strip():
+              body = f"# bliggity {tag}\n\n{m.group(1).strip()}\n"
+          else:
+              body = f"Linux x86_64 release packages for bliggity {tag}: Arch (.pkg.tar.zst), Debian/Ubuntu (.deb), RPM (.rpm), and static musl tarball (.tar.gz).\n"
+          pathlib.Path("release-notes.md").write_text(body, encoding="utf-8")
+          PY
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -201,6 +206,6 @@ jobs:
           else
             gh release create "$tag" release-assets/* \
               --title "bliggity ${tag}" \
-              --notes "Linux x86_64 release packages for bliggity ${tag}: Arch (.pkg.tar.zst), Debian/Ubuntu (.deb), RPM (.rpm), and static musl tarball (.tar.gz)." \
+              --notes-file release-notes.md \
               -R "${GITHUB_REPOSITORY}"
           fi

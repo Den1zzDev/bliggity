@@ -11,17 +11,17 @@
 Press `L` to detect the repository's `origin` (or first recognized remote) and open the login menu:
 
 1. **Sign in with `gh` or `cafe`**: suspends the TUI (closing `terminal.Host` to restore cooked mode), runs the CLI login command followed by Git credential helper setup, reopens the TUI, and requests PR badges.
-2. **Paste a personal access token**: opens a masked input modal that clears its buffer on submit or cancel. For GitHub with `gh` installed, the token is piped on stdin to `gh auth login --with-token` followed by `gh auth setup-git`. Otherwise, and for git.cafe, the token is piped on stdin to `git credential approve` with `protocol=https`.
+2. **Paste a personal access token**: opens a masked input modal that clears its buffer on submit or cancel. For GitHub with `gh` installed, the token is piped on stdin to `gh auth login --with-token` and chained directly to `gh auth setup-git` as two explicit argv commands (no `sh -c`). Otherwise, and for git.cafe, the token is piped on stdin to `git credential approve` with `protocol=https`.
 3. **Check login status**: runs `gh auth status --hostname <host>` or `cafe auth status --json` and displays the output in the command output viewer.
 
 ## Pull request badges
 
 PR badges load lazily once in the background the first time you open Branches (or when you press `R`). Startup and idle loops perform zero network requests and zero `git` subprocesses. When no supported forge remote or CLI is present, the fetch is skipped.
 
-- GitHub: `gh pr list --state all --limit 50 --json number,title,headRefName,state,isDraft,isCrossRepository,url` (fork PRs where `isCrossRepository` is true are filtered out).
-- git.cafe: `cafe api /repos/{owner}/{repo}/pulls?limit=50` (JSON `{items:[...]}` parsed in pure Blood via `maria-rcks/bh` in `src/prstatus.blood`).
+- GitHub: `gh pr list --state open --limit 100 --json number,title,headRefName,state,isDraft,isCrossRepository,url` (fork PRs where `isCrossRepository` is true are filtered out).
+- git.cafe: `cafe api /repos/{owner}/{repo}/pulls?limit=100` (supports nested subgroups on `git.cafe` / `*.git.cafe` only; JSON `{items:[...]}` parsed in pure Blood via `maria-rcks/bh` in `src/prstatus.blood`).
 
-Press `o` or `G` on a local branch to open its PR (or the forge compare/repository page) using `xdg-open` on Linux, `open` on macOS (untested; the maintainer does not own a Mac), or `termux-open-url` on Termux.
+Press `o` or `G` on a local branch to open its PR (or the forge compare page, including `/tree/<branch>` on git.cafe) using `xdg-open` on Linux, `open` on macOS (untested; the maintainer does not own a Mac), or `termux-open-url` on Termux.
 
 ## Security guarantees
 
@@ -30,7 +30,7 @@ Press `o` or `G` on a local branch to open its PR (or the forge compare/reposito
 - Owner and repository slugs must pass `is_valid_slug` before `cafe api` path construction. `git credential approve` rejects CR, LF, and NUL in both host and token.
 - PR URLs must use `https://` with an allowlisted forge host, port `1..=65535` when specified, no userinfo, and no control bytes (`is_valid_pr_url`). `xdg-open` receives `--` before the URL on Linux; `open` on macOS and `termux-open-url` on Termux receive the validated `https://` URL directly. Compare fallback URLs percent-encode the branch name.
 - Auth commands run through the background worker thread and signal `WakeChannel.waker().wake()` on completion so the UI redraws without polling.
-- `gh`, `cafe`, and `git` resolve from `PATH`; keep `PATH` trusted. No OAuth client secret or model key ships in `bliggity`.
+- `gh`, `cafe`, and `git` resolve from `PATH` using `std.sys.Fs.stat` checking for a regular file with an execute bit (`0o111`), rejecting broken symlinks and non-executable files; keep `PATH` trusted. No OAuth client secret or model key ships in `bliggity`.
 
 ## References studied
 

@@ -18,13 +18,19 @@ pub fn ConflictChoice.label(c: ConflictChoice) -> str {
     }
 }
 
-/// Parses all standard (and diff3-style) conflict blocks in `text`.
+/// Strips a single trailing `\r` (for CRLF files).
+priv fn strip_cr(line: str) -> str {
+    if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+}
+
+/// Parses all standard (and diff3-style) conflict blocks in `text` (LF or CRLF).
 pub fn parse_conflicts(text: str) -> Vec<ConflictBlock> {
     let out: Vec<ConflictBlock> = []
     let lines = text.lines()
     let i: u64 = 0
     while i < lines.len() {
-        let line = lines[i]
+        let raw_line = lines[i]
+        let line = strip_cr(raw_line)
         if !line.starts_with("<<<<<<<") {
             i += 1
             continue
@@ -40,7 +46,8 @@ pub fn parse_conflicts(text: str) -> Vec<ConflictBlock> {
         i += 1
         let closed = false
         while i < lines.len() {
-            let l = lines[i]
+            let raw_l = lines[i]
+            let l = strip_cr(raw_l)
             if l.starts_with(">>>>>>>") {
                 theirs_label = l[7..l.len()].trim().clone()
                 closed = true
@@ -78,43 +85,58 @@ pub fn parse_conflicts(text: str) -> Vec<ConflictBlock> {
     out
 }
 
-/// Replaces conflict block `index` in `text` with the chosen side(s), returning the new text.
+/// Replaces conflict block `index` in `text` with the chosen side(s), preserving per-line LF vs CRLF.
 pub fn resolve_conflict_text(text: str, index: u64, choice: ConflictChoice) -> Option<str> {
     let blocks = parse_conflicts(text)
     if index >= blocks.len() { return .None }
     let b = blocks[index]
-    let lines = text.lines()
-    let out_lines: Vec<str> = []
+    // Use split("\n") so Blood's .lines() does not strip trailing '\r' from CRLF lines.
+    let raw_lines = text.split("\n")
+    let has_trailing_nl = text.ends_with("\n")
+    let n = if has_trailing_nl && raw_lines.len() > 0 { raw_lines.len() - 1 } else { raw_lines.len() }
+    let crlf_count: u64 = 0
+    let lf_count: u64 = 0
+    for li in 0..n {
+        if raw_lines[li].ends_with("\r") { crlf_count += 1 } else { lf_count += 1 }
+    }
+    let block_crlf = crlf_count > lf_count
+    let out_parts: Vec<str> = []
     let i: u64 = 0
-    while i < lines.len() {
+    while i < n {
         if i == b.start_line {
+            let chosen: Vec<str> = []
             match choice {
-                .Ours => { for l in b.ours { out_lines.push(l.clone()) } }
-                .Theirs => { for l in b.theirs { out_lines.push(l.clone()) } }
+                .Ours => { for l in b.ours { chosen.push(l.clone()) } }
+                .Theirs => { for l in b.theirs { chosen.push(l.clone()) } }
                 .Both => {
-                    for l in b.ours { out_lines.push(l.clone()) }
-                    for l in b.theirs { out_lines.push(l.clone()) }
+                    for l in b.ours { chosen.push(l.clone()) }
+                    for l in b.theirs { chosen.push(l.clone()) }
                 }
                 .BothReversed => {
-                    for l in b.theirs { out_lines.push(l.clone()) }
-                    for l in b.ours { out_lines.push(l.clone()) }
+                    for l in b.theirs { chosen.push(l.clone()) }
+                    for l in b.ours { chosen.push(l.clone()) }
                 }
+            }
+            for cl in chosen {
+                let s = cl.clone()
+                if block_crlf { s.push("\r") }
+                out_parts.push(s)
             }
             i = b.end_line
             continue
         }
-        out_lines.push(lines[i].clone())
+        out_parts.push(raw_lines[i].clone())
         i += 1
     }
-    let result = std.text.join(out_lines, "\n")
-    if text.ends_with("\n") { result.push("\n") }
+    let result = std.text.join(out_parts, "\n")
+    if has_trailing_nl { result.push("\n") }
     .Some(result)
 }
 
 /// True if `text` still contains a conflict start marker.
 pub fn has_conflict_markers(text: str) -> bool {
     for line in text.lines() {
-        if line.starts_with("<<<<<<<") { return true }
+        if strip_cr(line).starts_with("<<<<<<<") { return true }
     }
     false
 }

@@ -1,8 +1,7 @@
-/// Pull request status loader and parser powered by `maria-rcks/bh`'s pure-Blood JSON parser.
-/// Queries `bh` (preferred if configured) or `gh` with `pr list --json number,title,headRefName,state,isDraft,url`.
+/// Pull request status parser powered by `maria-rcks/bh`'s pure-Blood JSON parser.
 namespace bliggity
 
-/// Parses the JSON output of `bh`/`gh pr list --json number,title,headRefName,state,isDraft,url`
+/// Parses the JSON output of `gh pr list --json number,title,headRefName,state,isDraft,isCrossRepository,url`
 /// using `maria-rcks/bh`'s `bh.parse_json`.
 pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
     let out: Vec<PrInfo> = []
@@ -63,41 +62,16 @@ pub fn parse_pr_list_json(raw: [u8]) -> Vec<PrInfo> {
     out
 }
 
-/// Fetches PR metadata via `bh` (preferred if `BLIGGITY_BH` is set) or `gh` on `PATH`.
-pub fn load_pr_statuses(repo_root: str) -> Vec<PrInfo> needs { std.sys.Process, std.sys.Env } {
-    let tool = if std.sys.Env.var("BLIGGITY_BH") is .Some(p) && !p.is_empty() {
-        p
-    } else {
-        "gh"
-    }
-    let cmd = std.sys.Command {
-        program: tool,
-        args: [
-            "pr", "list",
-            "--state", "all",
-            "--limit", "50",
-            "--json", "number,title,headRefName,state,isDraft,url",
-        ],
-        cwd: repo_root.clone(),
-        stdout: .Capture,
-        stderr: .Capture,
-        timeout_ns: 5_000_000_000,
-    }
-    let res = try {
-        std.sys.run_bytes(cmd, 524_288)?
-    } catch {
-        std.sys.IoError { .. } => return [],
-    }
-    if !(res.status is .Code { code: 0 }) { return [] }
-    parse_pr_list_json(res.stdout)
-}
-
-/// Finds the PR matching a local branch name.
+/// Finds the best PR matching a local branch name (preferring Open/Draft over Merged/Closed).
 pub fn find_pr_for_branch(prs: [PrInfo], branch: str) -> Option<PrInfo> {
+    let fallback: Option<PrInfo> = .None
     for pr in prs {
-        if pr.branch.eq(branch) { return .Some(pr.clone()) }
+        if pr.branch.eq(branch) {
+            if pr.state is .Open || pr.state is .Draft { return .Some(pr.clone()) }
+            if fallback.is_none() { fallback = .Some(pr.clone()) }
+        }
     }
-    .None
+    fallback
 }
 
 /// Parses GitCafe `GET /api/repos/{owner}/{repo}/pulls` JSON (`{items:[...]}` or bare array).
@@ -163,7 +137,7 @@ pub fn parse_gitcafe_pr_json(raw: [u8], url_prefix: str) -> Vec<PrInfo> {
     out
 }
 
-/// Returns the PR for a branch, or toggles its state for test coverage.
+/// Returns the validated PR URL for a branch, or `""` if none is available.
 pub fn pr_url_for_branch(prs: [PrInfo], branch: str) -> str {
     match find_pr_for_branch(prs, branch) {
         .Some(pr) => pr.url.clone(),
